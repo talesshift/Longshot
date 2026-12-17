@@ -1202,6 +1202,80 @@ export default {
     passes(&s, "pick");
 }
 
+/// `player.setAttentionDirection` / `clearAttentionDirection` through the script API: validates finite yaw, updates in
+/// place, follows load order across mods, and clears when the mod clears or stops.
+#[test]
+fn attention_direction_follows_load_order_validation_and_stop_cleanup() {
+    let s = Scratch::new("attention-direction");
+    let manifest = |id: &str| {
+        crate::testing::toml_of(&format!(
+            r#"{{ "id": "{id}", "name": "Dir", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "multiplayer": "all", "permissions": ["state.read", "state.write"],
+  "settings": [{{ "id": "yaw", "type": "slider", "label": "Yaw", "min": -180, "max": 180, "step": 15,
+    "default": 0 }}, {{ "id": "on", "type": "toggle", "label": "On", "default": true }}] }}"#
+        ))
+    };
+    s.write("main/mod.toml", manifest("local/main"));
+    s.write(
+        "main/src/main.js",
+        r#"import player from "longshot/player";
+import settings, { changed } from "longshot/settings";
+function apply() {
+  if (settings.get("on")) player.setAttentionDirection(settings.get("yaw"));
+  else player.clearAttentionDirection();
+}
+changed.on(apply);
+apply();
+"#,
+    );
+    s.write("second/mod.toml", manifest("local/second"));
+    s.write(
+        "second/src/main.js",
+        r#"import player from "longshot/player";
+player.setAttentionDirection(120);
+"#,
+    );
+    s.write(
+        "main/test/t.test.js",
+        r#"import { has, ArgumentError } from "longshot";
+import player from "longshot/player";
+export default {
+  "sets, updates, validates, and respects load order and stop cleanup": async (game, assert) => {
+    assert.equal(has("player.setAttentionDirection"), true);
+    assert.equal(has("player.clearAttentionDirection"), true);
+    // In FakeGame, addMod starts `second` ahead of the mod under test in load order (as preferTarget's test documents).
+    const second = game.addMod("../second");
+    await game.frames(1);
+    assert.ok(Math.abs(game.attentionDirection - 120) < 1e-3, "second precedes main in load order");
+
+    second.stop();
+    await game.frames(1);
+    assert.ok(Math.abs(game.attentionDirection - 0) < 1e-3, "second stopped: falls back to main's 0");
+
+    game.setSetting("yaw", 90);
+    await game.frames(1);
+    assert.ok(Math.abs(game.attentionDirection - 90) < 1e-3, "main updated in place to 90");
+
+    game.setSetting("on", false);
+    await game.frames(1);
+    assert.equal(game.attentionDirection, null, "main cleared: unset");
+
+    for (const bad of [NaN, Infinity, -Infinity]) {
+      assert.throws(() => player.setAttentionDirection(bad), ArgumentError, `non-finite ${bad} refused`);
+    }
+
+    player.setAttentionDirection(-45);
+    await game.frames(1);
+    assert.ok(Math.abs(game.attentionDirection - (-45)) < 1e-3, "test mod sets -45");
+    player.clearAttentionDirection();
+    await game.frames(1);
+    assert.equal(game.attentionDirection, null, "test mod cleared: unset");
+  },
+};"#,
+    );
+    passes(&s, "main");
+}
+
 /// The rupees' range is the wallet's size, read from the flag `player.state().maxRupees` reads, up to the Giant's
 /// Wallet's 1000: both setters take 1000 with it, refuse 501 with the Adult's Wallet and leave the balance (#3516).
 #[test]

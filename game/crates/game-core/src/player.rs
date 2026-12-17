@@ -774,6 +774,141 @@ pub fn prefer_target(main: &game_sites::MainThread, actors: &[crate::actors::Act
     m
 }
 
+/// The most mods that may set an attention direction at once.
+pub const ATTENTION_DIR_MAX: usize = 64;
+
+/// Active horizontal attention direction override (`player.setAttentionDirection`), shared lock-free between the main
+/// thread (`set_attention_direction`) and worker-thread attention hooks (`on_attention_basis`, `on_attention_score`).
+struct AttentionDirState {
+    on: AtomicBool,
+    /// Packed `fx: f32` (low 32 bits) and `fz: f32` (high 32 bits).
+    xz: AtomicU64,
+}
+
+impl AttentionDirState {
+    const fn new() -> Self {
+        Self { on: AtomicBool::new(false), xz: AtomicU64::new(0) }
+    }
+}
+
+#[cfg(not(any(test, feature = "fake")))]
+static ATTENTION_DIR: AttentionDirState = AttentionDirState::new();
+
+#[cfg(any(test, feature = "fake"))]
+std::thread_local! {
+    static ATTENTION_DIR: AttentionDirState = const { AttentionDirState::new() };
+}
+
+fn with_attention_dir<R>(f: impl FnOnce(&AttentionDirState) -> R) -> R {
+    #[cfg(not(any(test, feature = "fake")))]
+    {
+        f(&ATTENTION_DIR)
+    }
+    #[cfg(any(test, feature = "fake"))]
+    {
+        ATTENTION_DIR.with(f)
+    }
+}
+
+fn pack_xz(fx: f32, fz: f32) -> u64 {
+    u64::from(fx.to_bits()) | (u64::from(fz.to_bits()) << 32)
+}
+
+fn unpack_xz(bits: u64) -> [f32; 2] {
+    [f32::from_bits(bits as u32), f32::from_bits((bits >> 32) as u32)]
+}
+
+/// Whether this build places all attention direction sites (`player.attentionBasis`, `player.attentionBasisOther`, `player.attentionScore`).
+#[must_use]
+pub fn attention_direction_available() -> bool {
+    game_sites::placed("player.attentionBasis")
+        && game_sites::placed("player.attentionBasisOther")
+        && game_sites::placed("player.attentionScore")
+}
+
+/// Publishes the mods' winning horizontal attention direction (`yaw_deg`: 0 toward +z, 90 toward +x) or clears it.
+pub fn set_attention_direction(_main: &game_sites::MainThread, yaw_deg: Option<f64>) {
+    with_attention_dir(|s| match yaw_deg {
+        Some(yaw) if yaw.is_finite() => {
+            let (sy, cy) = yaw.to_radians().sin_cos();
+            s.xz.store(pack_xz(sy as f32, cy as f32), Ordering::Relaxed);
+            s.on.store(true, Ordering::Release);
+        }
+        _ => s.on.store(false, Ordering::Release),
+    });
+}
+
+/// Resets the fake game's attention direction state at world start.
+#[cfg(feature = "fake")]
+pub fn fake_reset_attention_direction() {
+    with_attention_dir(|s| {
+        s.on.store(false, Ordering::Relaxed);
+        s.xz.store(0, Ordering::Relaxed);
+    });
+}
+
+/// Current active horizontal forward unit vector `[fx, fz]`, if any mod sets it. Lock-free, any thread.
+#[must_use]
+pub fn attention_direction() -> Option<[f32; 2]> {
+    with_attention_dir(|s| {
+        if !s.on.load(Ordering::Acquire) {
+            return None;
+        }
+        let [fx, fz] = unpack_xz(s.xz.load(Ordering::Relaxed));
+        if !fx.is_finite() || !fz.is_finite() {
+            return None;
+        }
+        let len2 = fx * fx + fz * fz;
+        ((len2 - 1.0).abs() <= 1e-3).then_some([fx, fz])
+    })
+}
+
+/// Replaces `v0..v2` rotation columns with horizontal basis for `[fx, fz]`, preserving lane 3 (`link.pos`).
+pub fn apply_attention_basis(g: &mut guest::GuestCtx<'_>, dir: Option<[f32; 2]>, receiver_is_link: bool) {
+    if !receiver_is_link {
+        return;
+    }
+    let Some([fx, fz]) = dir else { return };
+    // (row 0 = [fz, 0, fx, px], row 1 = [0, 1, 0, py], row 2 = [-fx, 0, fz, pz], matching ROT layout)
+    let replace = |g: &mut guest::GuestCtx<'_>, reg: usize, x: f32, y: f32, z: f32| {
+        let [_, hi] = g.vreg(reg);
+        let lo = u64::from(x.to_bits()) | (u64::from(y.to_bits()) << 32);
+        let hi = u64::from(z.to_bits()) | (hi & 0xffff_ffff_0000_0000);
+        g.set_vreg(reg, [lo, hi]);
+    };
+    replace(g, 0, fz, 0.0, fx);
+    replace(g, 1, 0.0, 1.0, 0.0);
+    replace(g, 2, -fx, 0.0, fz);
+}
+
+/// Replaces `s0` (`fx`) and `s2` (`fz`) in the candidate priority scorer for Link.
+pub fn apply_attention_score(g: &mut guest::GuestCtx<'_>, dir: Option<[f32; 2]>, receiver_is_link: bool) {
+    if !receiver_is_link {
+        return;
+    }
+    let Some([fx, fz]) = dir else { return };
+    g.set_vreg_f32(0, fx);
+    g.set_vreg_f32(2, fz);
+}
+
+/// Engine callback for `player.attentionBasis` (worker thread).
+pub fn on_attention_basis(cx: &mut game_sites::SiteCx<'_, '_>) -> i32 {
+    let Some(dir) = attention_direction() else { return 0 };
+    let receiver = cx.guest().x(layout::ATTENTION_BASIS_RECEIVER_REG);
+    let is_link = actor() == Some(receiver);
+    apply_attention_basis(cx.guest(), Some(dir), is_link);
+    0
+}
+
+/// Engine callback for `player.attentionScore` (worker thread).
+pub fn on_attention_score(cx: &mut game_sites::SiteCx<'_, '_>) -> i32 {
+    let Some(dir) = attention_direction() else { return 0 };
+    let receiver = cx.guest().x(layout::ATTENTION_SCORE_RECEIVER_REG);
+    let is_link = actor() == Some(receiver);
+    apply_attention_score(cx.guest(), Some(dir), is_link);
+    0
+}
+
 /// What Navi attends to now: the actor she flies to, which the target button would lock on to, and its kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attention {
@@ -1463,5 +1598,90 @@ mod tests {
         assert!(attention().is_some());
         fake::write_u64(MOVEMENT + 24, LINK + 8);
         assert_eq!(attention(), None, "no Link");
+    }
+
+    #[test]
+    fn attention_direction_updates_basis_and_score_for_link_only() {
+        fn lanes(v: [u64; 2]) -> [f32; 4] {
+            [
+                f32::from_bits(v[0] as u32),
+                f32::from_bits((v[0] >> 32) as u32),
+                f32::from_bits(v[1] as u32),
+                f32::from_bits((v[1] >> 32) as u32),
+            ]
+        }
+        fn pack_vreg(l: [f32; 4]) -> [u64; 2] {
+            let b = l.map(f32::to_bits);
+            [u64::from(b[0]) | (u64::from(b[1]) << 32), u64::from(b[2]) | (u64::from(b[3]) << 32)]
+        }
+
+        let main = game_sites::MainThread::for_tests();
+        set_attention_direction(&main, None);
+        assert_eq!(attention_direction(), None);
+
+        set_attention_direction(&main, Some(f64::NAN));
+        assert_eq!(attention_direction(), None, "non-finite yaw ignored");
+
+        set_attention_direction(&main, Some(90.0));
+        let dir = attention_direction().expect("90 deg set");
+        assert!((dir[0] - 1.0).abs() < 1e-6 && dir[1].abs() < 1e-6);
+
+        let mut raw = guest::Ctx::zeroed();
+        let mut g = guest::GuestCtx::new(&mut raw);
+        g.set_vreg(0, pack_vreg([1.0, 0.0, 0.0, 12.5]));
+        g.set_vreg(1, pack_vreg([0.0, 1.0, 0.0, -3.25]));
+        g.set_vreg(2, pack_vreg([0.0, 0.0, 1.0, 44.0]));
+        g.set_vreg_f32(2, 0.25);
+
+        apply_attention_basis(&mut g, Some(dir), false);
+        assert_eq!(lanes(g.vreg(1)), [0.0, 1.0, 0.0, -3.25], "non-Link receiver untouched");
+
+        // Re-set v2 since set_vreg_f32(2, ...) overwrote v2 above; separate ctx checks score.
+        g.set_vreg(2, pack_vreg([0.0, 0.0, 1.0, 44.0]));
+        apply_attention_basis(&mut g, Some(dir), true);
+        let v0 = lanes(g.vreg(0));
+        let v1 = lanes(g.vreg(1));
+        let v2 = lanes(g.vreg(2));
+        assert!((v0[0] - 0.0).abs() < 1e-6 && v0[1] == 0.0 && (v0[2] - 1.0).abs() < 1e-6);
+        assert_eq!(v0[3], 12.5, "link.x preserved");
+        assert_eq!(v1, [0.0, 1.0, 0.0, -3.25], "up and link.y preserved");
+        assert!((v2[0] + 1.0).abs() < 1e-6 && v2[1] == 0.0 && v2[2].abs() < 1e-6);
+        assert_eq!(v2[3], 44.0, "link.z preserved");
+
+        let mut score_raw = guest::Ctx::zeroed();
+        let mut sg = guest::GuestCtx::new(&mut score_raw);
+        sg.set_vreg_f32(0, 0.25);
+        sg.set_vreg_f32(2, -0.75);
+        apply_attention_score(&mut sg, Some(dir), false);
+        assert_eq!((sg.vreg_f32(0), sg.vreg_f32(2)), (0.25, -0.75));
+        apply_attention_score(&mut sg, Some(dir), true);
+        assert!((sg.vreg_f32(0) - 1.0).abs() < 1e-6 && sg.vreg_f32(2).abs() < 1e-6);
+
+        // Verify dot-product transformation matches f_807a9600 (delta = target - link = (+5, 0, 0) at yaw = 90 -> localZ = +5, localX = 0).
+        let (dx, dy, dz) = (5.0f32, 0.0f32, 0.0f32);
+        let local_x = dx * v0[0] + dy * v1[0] + dz * v2[0];
+        let local_y = dx * v0[1] + dy * v1[1] + dz * v2[1];
+        let local_z = dx * v0[2] + dy * v1[2] + dz * v2[2];
+        assert!(local_x.abs() < 1e-6 && local_y == 0.0 && (local_z - 5.0).abs() < 1e-6);
+
+        // Also cover 0, 180, -90 degrees and dir = None leaving registers untouched.
+        for (yaw, exp_fx, exp_fz) in [(0.0f64, 0.0f32, 1.0f32), (180.0, 0.0, -1.0), (-90.0, -1.0, 0.0)] {
+            set_attention_direction(&main, Some(yaw));
+            let d = attention_direction().expect("finite yaw");
+            assert!((d[0] - exp_fx).abs() < 1e-6 && (d[1] - exp_fz).abs() < 1e-6, "yaw {yaw}");
+            g.set_vreg(0, pack_vreg([9.0, 9.0, 9.0, 1.0]));
+            g.set_vreg(1, pack_vreg([9.0, 9.0, 9.0, 2.0]));
+            g.set_vreg(2, pack_vreg([9.0, 9.0, 9.0, 3.0]));
+            apply_attention_basis(&mut g, Some(d), true);
+            let b0 = lanes(g.vreg(0));
+            let b2 = lanes(g.vreg(2));
+            assert!((b0[0] - exp_fz).abs() < 1e-6 && (b0[2] - exp_fx).abs() < 1e-6 && b0[3] == 1.0);
+            assert!((b2[0] + exp_fx).abs() < 1e-6 && (b2[2] - exp_fz).abs() < 1e-6 && b2[3] == 3.0);
+        }
+        apply_attention_basis(&mut g, None, true);
+        assert_eq!(lanes(g.vreg(0))[3], 1.0);
+
+        set_attention_direction(&main, None);
+        assert_eq!(attention_direction(), None);
     }
 }

@@ -3302,6 +3302,51 @@ guards = [
 ]
 builds.e0f3ccfa = { fn = "f_8022ffc0", offset = 0xabc }
 
+# Link's attention direction (player.setAttentionDirection; docs/dev/reference/actors.md).
+[[site]]
+name = "player.attentionBasis"
+engine = "hos_site_player_attention_basis"
+doc = "AttentionSystem's candidate cone check has built the receiver's horizontalized 3x4 basis in v0-v2 (x24 receiver actor, lane 3 position): mods' attention direction replaces the rotation columns"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x24:ptr:receiver"]
+signature_offset = 0xafc
+signature = "6e1c0721 6e1c0742 3940eb48 7100051f 540162c0 f9413b68 b4012108"   # (ins v1.s[3], v25.s[0]; ins v2.s[3], v26.s[0]; ldrb w8, [x26, #0x3a]; cmp w8, #1; b.eq +0x2c58; ldr x8, [x27, #0x270]; cbz x8, +0x2420)
+guards = [
+    { offset = 0x918, signature = "f94032b4 910ca310" },   # (ldr x20, [x21, #0x60]; add x16, x24, #0x328: first path's candidate loop)
+    { offset = 0x974, signature = "39404348 7100051f" },   # (ldrb w8, [x26, #0x10]; cmp w8, #1: receiver-owned cone check)
+]
+builds.e0f3ccfa = { fn = "f_807a9600", offset = 0xb04 }
+
+[[site]]
+name = "player.attentionBasisOther"
+engine = "hos_site_player_attention_basis_other"
+doc = "AttentionSystem's candidate cone check (other copy) has built the receiver's horizontalized 3x4 basis in v0-v2 (x24 receiver actor, lane 3 position): mods' attention direction replaces the rotation columns"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x24:ptr:receiver"]
+signature_offset = 0x1aec
+signature = "6e1c0721 6e1c0742 3940eb48 7100051f 5400d3c0 f9413b68 b400a028"   # (ins v1.s[3], v25.s[0]; ins v2.s[3], v26.s[0]; ldrb w8, [x26, #0x3a]; cmp w8, #1; b.eq +0x1a78; ldr x8, [x27, #0x270]; cbz x8, +0x1404)
+guards = [
+    { offset = 0x1908, signature = "f94032f9 910ca304" },   # (ldr x25, [x23, #0x60]; add x4, x24, #0x328: second path's candidate loop)
+    { offset = 0x1964, signature = "39404348 7100051f" },   # (ldrb w8, [x26, #0x10]; cmp w8, #1: receiver-owned cone check)
+]
+builds.e0f3ccfa = { fn = "f_807a9600", offset = 0x1af4 }
+
+[[site]]
+name = "player.attentionScore"
+engine = "hos_site_player_attention_score"
+doc = "AttentionSystem's priority scorer has loaded the receiver's 2D forward into s0 (x) and s2 (z) (x19 receiver actor): mods' attention direction replaces s0 and s2"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:receiver"]
+signature_offset = 0x120
+signature = "910ca268 3dc0d263 1e204008 3dc00101 5e140462 5e140420 1e202008"   # (add x8, x19, #0x328; ldr q3, [x19, #0x340]; fmov s8, s0; ldr q1, [x8]; mov s2, v3.s[2]; mov s0, v1.s[2]; fcmp s0, #0.0)
+builds.e0f3ccfa = { fn = "f_807a9200", offset = 0x138 }
+
 # The mods' rewards (docs/dev/reference/items.md, "What a placement gives").
 [[site]]
 name = "rewards.drop"

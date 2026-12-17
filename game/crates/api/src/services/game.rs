@@ -942,6 +942,14 @@ impl PlayerApi for Services {
         self.player_prefer_target(cx, None).map(|_| ())
     }
 
+    fn set_attention_direction(&self, cx: &mut CallCx<'_>, yaw: f64) -> ApiResult<()> {
+        self.player_set_attention_direction(cx, Some(yaw))
+    }
+
+    fn clear_attention_direction(&self, cx: &mut CallCx<'_>) -> ApiResult<()> {
+        self.player_set_attention_direction(cx, None)
+    }
+
     fn block_lock_on(&self, cx: &mut CallCx<'_>) -> ApiResult<Handle> {
         self.player_block_lock_on(cx)
     }

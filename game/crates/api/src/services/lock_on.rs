@@ -22,10 +22,11 @@ pub(crate) const BLOCKS_PER_MOD: usize = 16;
 /// The blocks held at once, every mod's together.
 const BLOCKS: usize = 256;
 
-/// The mods' blocks and their preferred targets.
+/// The mods' blocks, preferred targets, and attention directions.
 pub(crate) struct LockOn {
     blocks: Slots<LiveKey>,
     prefers: Vec<Prefer>,
+    attention_dirs: Vec<AttentionDir>,
 }
 
 /// A mod's preferred target: the actor's handle, the game's serial for it when the mod named it (0 unread then), and
@@ -37,9 +38,16 @@ struct Prefer {
     live: LiveKey,
 }
 
+/// A mod's horizontal attention direction override (`player.setAttentionDirection`), in degrees.
+struct AttentionDir {
+    owner: ModId,
+    yaw: f64,
+    live: LiveKey,
+}
+
 impl Default for LockOn {
     fn default() -> Self {
-        Self { blocks: Slots::new(HandleType::LockOnBlock, BLOCKS), prefers: Vec::new() }
+        Self { blocks: Slots::new(HandleType::LockOnBlock, BLOCKS), prefers: Vec::new(), attention_dirs: Vec::new() }
     }
 }
 
@@ -171,14 +179,75 @@ impl Services {
             .collect()
     }
 
+    /// `player.setAttentionDirection` (`None`: `player.clearAttentionDirection`): horizontal yaw in degrees used by
+    /// Link's attention cone and candidate priority. Updates in place when the mod already sets one.
+    pub(crate) fn player_set_attention_direction(&self, cx: &CallCx<'_>, yaw: Option<f64>) -> ApiResult<()> {
+        if let Some(y) = yaw
+            && !y.is_finite()
+        {
+            return Err(ApiError::argument("attention direction yaw must be finite"));
+        }
+        let main = cx.main()?;
+        let id = cx.mod_id.clone();
+        let had = {
+            let mut s = self.actors.borrow_mut();
+            let dirs = &mut s.lock_on.attention_dirs;
+            match (dirs.iter_mut().find(|x| x.owner == id), yaw) {
+                (Some(x), Some(y)) => {
+                    x.yaw = y;
+                    return Ok(());
+                }
+                (Some(_), None) => dirs.iter().position(|x| x.owner == id).map(|i| dirs.remove(i)),
+                (None, None) => return Ok(()),
+                (None, Some(_)) => None,
+            }
+        };
+        if let Some(x) = had {
+            self.live_end(x.live);
+            host_sys::log::info(&format!("mods: {id}: clears attention direction"));
+            return Ok(());
+        }
+        let Some(y) = yaw else { return Ok(()) };
+        if self.actors.borrow().lock_on.attention_dirs.len() >= game_core::player::ATTENTION_DIR_MAX {
+            return Err(ApiError::limit(format!(
+                "{} mods set an attention direction already (every mod's): one must clear its own first",
+                game_core::player::ATTENTION_DIR_MAX
+            )));
+        }
+        let owner = id.clone();
+        let live =
+            self.live_add(main, &id, "Link's attention direction (player.setAttentionDirection)".into(), move |s, _| {
+                s.actors.borrow_mut().lock_on.attention_dirs.retain(|x| x.owner != owner);
+            });
+        self.actors.borrow_mut().lock_on.attention_dirs.push(AttentionDir { owner: id.clone(), yaw: y, live });
+        host_sys::log::info(&format!("mods: {id}: sets attention direction"));
+        Ok(())
+    }
+
+    /// Winning horizontal attention direction among running mods holding `state.write`, by load order.
+    fn lock_on_attention_direction(&self) -> Option<f64> {
+        let order = std::rc::Rc::clone(&self.load_order.borrow());
+        let s = self.actors.borrow();
+        let runner = |owner: &ModId| ModId::new(owner.as_str().strip_prefix("tests:").unwrap_or(owner.as_str()));
+        let rank = |x: &AttentionDir| order.iter().position(|id| *id == runner(&x.owner)).unwrap_or(usize::MAX);
+        s.lock_on
+            .attention_dirs
+            .iter()
+            .filter(|x| self.runs(&runner(&x.owner)) && self.holds_p(&x.owner, Permission::StateWrite))
+            .min_by_key(|x| rank(x))
+            .map(|x| x.yaw)
+    }
+
     /// The frame's step, after every update listener and the journal's undos: whether a block stands published for
-    /// Link's update, which holds his lock-on invalid from his next one and gives it back once the last ends; and the
-    /// mods' preferred targets published.
+    /// Link's update, which holds his lock-on invalid from his next one and gives it back once the last ends; the
+    /// mods' preferred targets; and the winning attention direction published.
     pub(crate) fn lock_on_step(&mut self, main: &MainThread) {
         let held = self.lock_on_blocked();
         let preferred = self.lock_on_preferred(main);
+        let attention_dir = self.lock_on_attention_direction();
         game_core::player::hold_lock_on_block(main, held);
         game_core::player::prefer_target(main, &preferred);
+        game_core::player::set_attention_direction(main, attention_dir);
     }
 }
 
@@ -188,5 +257,65 @@ impl LockOnBlockApi for Services {
             self.live_end(k);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bindings::PlayerApi;
+    use crate::call::TestHost;
+    use crate::disk::MemDisk;
+    use crate::error::ErrorClass;
+    use crate::manifest::{Reader, parse};
+    use crate::perms::Grants;
+    use std::sync::Arc;
+
+    #[test]
+    fn attention_direction_respects_load_order_validation_and_stop_cleanup() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(Arc::new(MemDisk::new()));
+        let a = ModId::new("me/a");
+        let b = ModId::new("me/b");
+        for id in [&a, &b] {
+            let json = format!(
+                "{{\"id\":\"{id}\",\"name\":\"M\",\"version\":\"1.0.0\",\"multiplayer\":\"all\",\"permissions\":[\"state.write\"]}}"
+            );
+            let m = Arc::new(parse(json.as_bytes(), Reader::Player).unwrap());
+            s.mod_starting(&main, id, &m, &Grants::from_names(["state.write"]), true);
+        }
+        *s.load_order.borrow_mut() = std::rc::Rc::new(vec![a.clone(), b.clone()]);
+        let mut h = TestHost::default();
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut cx = CallCx::on_main(&main, &a, &mut h);
+            let err = PlayerApi::set_attention_direction(&s, &mut cx, bad).unwrap_err();
+            assert_eq!(err.class, ErrorClass::Argument);
+        }
+
+        {
+            let mut cx = CallCx::on_main(&main, &b, &mut h);
+            PlayerApi::set_attention_direction(&s, &mut cx, 45.0).unwrap();
+        }
+        assert_eq!(s.lock_on_attention_direction(), Some(45.0));
+
+        {
+            let mut cx = CallCx::on_main(&main, &a, &mut h);
+            PlayerApi::set_attention_direction(&s, &mut cx, -90.0).unwrap();
+            PlayerApi::set_attention_direction(&s, &mut cx, -30.0).unwrap();
+        }
+        assert_eq!(s.lock_on_attention_direction(), Some(-30.0));
+        assert_eq!(s.actors.borrow().lock_on.attention_dirs.len(), 2);
+
+        s.perms.borrow_mut().started(a.as_str(), Grants::default());
+        assert_eq!(s.lock_on_attention_direction(), Some(45.0));
+
+        s.mod_stopped(&main, &a);
+        assert_eq!(s.actors.borrow().lock_on.attention_dirs.len(), 1);
+        s.mod_stopped(&main, &b);
+        s.lock_on_step(&main);
+        assert_eq!(s.lock_on_attention_direction(), None);
+        assert_eq!(game_core::player::attention_direction(), None);
     }
 }

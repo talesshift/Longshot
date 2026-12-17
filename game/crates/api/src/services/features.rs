@@ -299,6 +299,9 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         "player.setSpeedRate" | "player.clearSpeedRate" | "player.state.gait" => &SPEED_SITES,
         // (the mods' preferred target is taken where the attention system picks Link's lock-on)
         "player.preferTarget" | "player.clearPreferredTarget" => &["player.lockOnPick"],
+        "player.setAttentionDirection" | "player.clearAttentionDirection" => {
+            &["player.attentionBasis", "player.attentionBasisOther", "player.attentionScore"]
+        }
         "actors.play" | "actors.expression" | "actors.setAnimVar" | "actors.stopAnimation" => &["actors.animate"],
         "actors.setAnimRate" | "actors.clearAnimRate" => &["actors.animAdvance"],
         "actors.setAnimationRules" | "actors.clearAnimationRules" | "actors.animated" => &["actors.animPlay"],
@@ -423,6 +426,9 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         // (the attention system's update named in this build; the actor named through the list)
         "player.preferTarget" | "player.clearPreferredTarget" => {
             game_core::player::prefer_target_available() && actors_have(Actors::LIST)
+        }
+        "player.setAttentionDirection" | "player.clearAttentionDirection" => {
+            game_core::player::attention_direction_available()
         }
         "player.resetAirPeak" => player_has(game_core::player::field::PRESENT | game_core::player::field::AIR_PEAK),
         "player.set" => {
@@ -707,6 +713,14 @@ mod tests {
         // (Link's preferred lock-on target: the attention system's pick)
         assert_eq!(sites_of("player.preferTarget"), ["player.lockOnPick"]);
         assert_eq!(sites_of("player.clearPreferredTarget"), ["player.lockOnPick"]);
+        assert_eq!(
+            sites_of("player.setAttentionDirection"),
+            ["player.attentionBasis", "player.attentionBasisOther", "player.attentionScore"]
+        );
+        assert_eq!(
+            sites_of("player.clearAttentionDirection"),
+            ["player.attentionBasis", "player.attentionBasisOther", "player.attentionScore"]
+        );
         assert!(sites_of("actors.spawn").is_empty() && sites_of("log.info").is_empty());
         // (a blocked hit is told from the game's guard function alone, not the actors' update)
         assert_eq!(sites_of("actors.guarded"), ["actors.guard"]);
@@ -720,6 +734,7 @@ mod tests {
             "player.resetAirPeak",
             "player.setSpeedRate",
             "player.preferTarget",
+            "player.setAttentionDirection",
         ] {
             assert!(!named(name, FeatureKind::Function, false, Drawn::default()), "{name}");
         }

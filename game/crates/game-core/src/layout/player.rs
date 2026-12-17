@@ -76,6 +76,10 @@ pub const NODE_RECORD: Field<u64> = Field::new(0);
 pub const CANDIDATE_ACTOR: Field<u64> = Field::new(0x8);
 /// The most candidates [`crate::player::site_pick`] looks through (the game's lists hold a few).
 pub const CANDIDATES_MAX: i32 = 64;
+/// `player.attentionBasis` (f_807a9600 + 0xb04): register holding the receiver actor being tested against candidates.
+pub const ATTENTION_BASIS_RECEIVER_REG: usize = 24;
+/// `player.attentionScore` (f_807a9200 + 0x138): register holding the receiver actor being scored for candidate order.
+pub const ATTENTION_SCORE_RECEIVER_REG: usize = 19;
 /// In his attention component: the seconds lock-on stays invalid. While it is above about 1e-7, f_82de63f0 (its
 /// class's slot 0x88) does not put the component among the attention system's active receivers. The BT action sets
 /// it, and [`ATTENTION_INVALID_SET`], to its seconds, and [`ATTENTION_INVALID_END`] to -1.

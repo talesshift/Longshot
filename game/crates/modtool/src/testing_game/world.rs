@@ -526,6 +526,7 @@ impl World {
         game_core::texts::fake_reset();
         // (and Link's lock-on block, his thread's: none held or made in a new world)
         game_core::player::fake_reset_lock_on_block();
+        game_core::player::fake_reset_attention_direction();
         let start = CLOCK.fetch_add(86_400_000_000_000, Ordering::Relaxed);
         host_sys::fake::set_now(start);
         // (each read of the clock moves it on a microsecond: a script that never returns reaches its deadline, as the

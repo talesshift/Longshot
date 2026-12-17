@@ -1033,6 +1033,9 @@ declare module "longshot/testing" {
      *  after the block, a lock-on that stood (setTarget) ends, none starts, and Navi attends to nothing
      *  (setAttention). */
     readonly lockOnBlocked: boolean;
+    /** Link's active horizontal attention direction in degrees (0 toward +z, 90 toward +x) from
+     *  `player.setAttentionDirection`, or null when no mod sets one. */
+    readonly attentionDirection: number | null;
     /** What a placement drops when the game sets it up: the reward for its location (map/id, or the id), else `item`. */
     dropFor(location: string, item: string): string;
     /** The rewards the game applies now, by placement id. */

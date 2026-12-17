@@ -203,6 +203,22 @@ frames was the target from the next frame, all 30; cleared while held, the game'
 6 m away with the third at 45 degrees to his facing, that one was never locked on to, preferred or not: not among the
 game's candidates. No fault. Not seen: Linux.
 
+### Link's attention direction
+
+`player.setAttentionDirection(yaw)` and `player.clearAttentionDirection()` override the horizontal forward direction Link's
+attention system uses to filter his candidate cone and rank candidates (both Navi's pre-target and Z-targeting priority),
+via two worker-thread engine sites in build `e0f3ccfa`:
+
+- `player.attentionBasis` (`f_807a9600` + `0xb04`) and `player.attentionBasisOther` (`f_807a9600` + `0x1af4`), inside the
+  `[x26 + 16] == 1` receiver-owned cone branch: when `x24` is Link's actor (`game_core::player::actor()`), replaces
+  the rotation columns of `v0..v2` with the horizontal basis for `(sin yaw, cos yaw)` while preserving Link's position
+  in lane 3. Actor-owned zones (chests, signs, NPCs) take the other branch and keep their own facing.
+- `player.attentionScore` (`f_807a9200` + `0x138`): when `x19` is Link's actor, replaces `s0` (`forward.x`) and `s2`
+  (`forward.z`) before the priority score's 2D angle calculation.
+
+The main thread publishes the winning yaw in load order at `services.lock_on` into an `AtomicBool` + packed `AtomicU64`
+(`game_core::player::set_attention_direction`), so the worker sites take one atomic load when idle and never lock or fault.
+
 ### What Navi attends to
 
 `player.attention()` is `game_core::player::attention`, read as the game's QueryNaviGetAttentionActorLink

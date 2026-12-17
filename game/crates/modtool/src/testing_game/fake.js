@@ -1259,6 +1259,7 @@
         return self();
       },
       get lockOnBlocked() { return call("lockOnBlocked"); },
+      get attentionDirection() { return call("attentionDirection"); },
       selectUsable(item, { cancel = false } = {}) {
         if (!cancel) call("selectUsable", item);
         return self();

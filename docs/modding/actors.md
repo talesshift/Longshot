@@ -187,6 +187,13 @@ update.on(() => {
 });
 ```
 
+`player.setAttentionDirection(yaw)` and `player.clearAttentionDirection()` (`state.write`) set the horizontal direction
+(degrees in Link's yaw convention: `0` toward `+z`, `90` toward `+x`) used by Link's attention cone and candidate priority
+(both Navi's pre-target in `player.attention()` and what Z-targeting picks). Actor-owned zones (such as chests and signs)
+keep their own facing. The first running mod in load order that sets a direction wins, and the override stays active across
+frames—including while locked on—until replaced, cleared, or the mod stops. Features `player.setAttentionDirection` and
+`player.clearAttentionDirection`.
+
 **Not yet: alertness** (whether an actor has noticed Link, or is fighting): the game keeps no single field for it that
 all actors share. The nearest, an actor's "suspicious" flag, has not been seen to change in a run, so it is not offered
 until one shows it does. Who lifted something is the lift events' `lifter` ([Lifting and throwing](#lifting-and-throwing)).

@@ -681,7 +681,7 @@ import player from "longshot/player";
 
 Link: position, velocity, health, rupees, the highest point of his jump, his gait and movement speed, his own actor, what he is Z-targeting (and keeping him from it) and what Navi points out. Since 0.1.
 
-Exports: `state`, `actor`, `target`, `attention`, `blockLockOn`, `preferTarget`, `clearPreferredTarget`, `magic`, `refillMagic`, `setFullMagicHighlight`, `set`, `setPosition`, `kill`, `resetAirPeak`, `speeds`, `setSpeedRate`, `clearSpeedRate`, `setAge`, `provideStat`, and `default`.
+Exports: `state`, `actor`, `target`, `attention`, `blockLockOn`, `preferTarget`, `clearPreferredTarget`, `setAttentionDirection`, `clearAttentionDirection`, `magic`, `refillMagic`, `setFullMagicHighlight`, `set`, `setPosition`, `kill`, `resetAirPeak`, `speeds`, `setSpeedRate`, `clearSpeedRate`, `setAge`, `provideStat`, and `default`.
 
 ### state()
 
@@ -801,6 +801,39 @@ Clears this mod's preferred target (`preferTarget`); other mods' preferences sta
 | Context | `mod` |
 | Since | 0.1 |
 | Feature | `player.clearPreferredTarget` |
+| Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError` |
+
+### setAttentionDirection()
+
+```
+setAttentionDirection(yaw: number) -> void
+```
+
+Sets the horizontal direction (degrees, the actors' yaw: 0 toward +z, 90 toward +x, as `player.state().facing` and `actors.info().rotation.yaw`) that Link's attention system uses to collect candidates in his target cone and score their priority (what Navi attends to in `attention()` and what `target()` locks on to). Actor-owned zones (such as chests, signs, and NPC front cones) keep the actor's own facing. The override stands across frames (including while locked on, so a mod can clear it when `target()` is non-null or steer toward another candidate) until replaced, cleared with `clearAttentionDirection()`, or the mod stops. Every mod's together: the first running mod in load order that sets a direction wins. At most 64 mods set an attention direction at once (`LimitError` past that; updating an existing direction does not count as another).
+
+| | |
+|---|---|
+| Permission | `state.write` |
+| Context | `mod` |
+| Since | 0.1 |
+| Feature | `player.setAttentionDirection` |
+| `yaw` | `number`: Horizontal yaw in degrees (0 toward +z, 90 toward +x); non-finite values throw `ArgumentError`. |
+| Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `LimitError` |
+
+### clearAttentionDirection()
+
+```
+clearAttentionDirection() -> void
+```
+
+Clears this mod's attention direction (`setAttentionDirection`); other mods' directions stand. The first remaining running mod in load order with a direction wins; if none remain, Link's attention system uses Link's own facing again. Nothing set by this mod: nothing done.
+
+| | |
+|---|---|
+| Permission | `state.write` |
+| Context | `mod` |
+| Since | 0.1 |
+| Feature | `player.clearAttentionDirection` |
 | Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError` |
 
 ### magic()
@@ -10615,6 +10648,7 @@ A field's feature is the path of the function returning its record, then the fie
 | `player.actor` | function |
 | `player.attention` | function |
 | `player.blockLockOn` | function |
+| `player.clearAttentionDirection` | function |
 | `player.clearPreferredTarget` | function |
 | `player.clearSpeedRate` | function |
 | `player.kill` | function |
@@ -10625,6 +10659,7 @@ A field's feature is the path of the function returning its record, then the fie
 | `player.resetAirPeak` | function |
 | `player.set` | function |
 | `player.setAge` | function |
+| `player.setAttentionDirection` | function |
 | `player.setFullMagicHighlight` | function |
 | `player.setPosition` | function |
 | `player.setSpeedRate` | function |

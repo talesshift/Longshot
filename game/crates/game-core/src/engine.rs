@@ -173,6 +173,9 @@ fn features() -> Vec<EngineCallback> {
         rust("anim.loopPose", video::on_anim_loop_pose),
         // ---- Link's update, flight, the free camera, Movement speed (crate::debug) ----
         rust("player.update", debug::on_player_update),
+        rust("player.attentionBasis", crate::player::on_attention_basis),
+        rust("player.attentionBasisOther", crate::player::on_attention_basis),
+        rust("player.attentionScore", crate::player::on_attention_score),
         rust("player.pose", debug::on_player_pose),
         rust("player.flightRotation", debug::on_player_flight_rotation),
         rust("camera.view", debug::on_camera_view),

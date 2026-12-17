@@ -13,7 +13,8 @@
 # the model LOD coefficient's readers (lod.modelCoefRead1-8, #3929) in place of its stores (lod.modelStartCoefDocked and
 # lod.modelStartCoefHandheld), 2026-12-12; the map screens' map.* sites and navi.voiceTick (game_core::map) after
 # pauseButtons.gone, 2026-12-13; hud.lockOnHidden (a mod's lock-on hide) after hud.dpadIcon, 2026-12-15;
-# player.lockOnPick (Link's preferred lock-on target) after actors.lights, 2026-12-15.
+# player.lockOnPick (Link's preferred lock-on target) after actors.lights, 2026-12-15;
+# player.attentionBasis and player.attentionScore (Link's attention direction) after player.lockOnPick, 2026-12-16.
 
 text.letterStep	system/text
 opening.request	core
@@ -298,6 +299,9 @@ actors.answers.isThrown	core
 actors.answers.isPutAway	core
 actors.lights	core
 player.lockOnPick	core
+player.attentionBasis	core
+player.attentionBasisOther	core
+player.attentionScore	core
 rewards.drop	core
 rewards.dropOther	core
 rewards.content	core

@@ -130,6 +130,31 @@ mod in load order whose preferred target is a candidate wins; if no remaining pr
 game takes its own first candidate. Nothing preferred by this mod: nothing done."""
 
 [[function]]
+name = "setAttentionDirection"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Sets the horizontal direction (degrees, the actors' yaw: 0 toward +z, 90 toward +x, as `player.state().facing` \
+and `actors.info().rotation.yaw`) that Link's attention system uses to collect candidates in his target cone and score \
+their priority (what Navi attends to in `attention()` and what `target()` locks on to). Actor-owned zones (such as \
+chests, signs, and NPC front cones) keep the actor's own facing. The override stands across frames (including while \
+locked on, so a mod can clear it when `target()` is non-null or steer toward another candidate) until replaced, cleared \
+with `clearAttentionDirection()`, or the mod stops. Every mod's together: the first running mod in load order that sets \
+a direction wins. At most 64 mods set an attention direction at once (`LimitError` past that; updating an existing \
+direction does not count as another)."""
+params = [{ name = "yaw", type = "number", doc = "Horizontal yaw in degrees (0 toward +z, 90 toward +x); non-finite values throw `ArgumentError`." }]
+throws = ["ArgumentError", "LimitError"]
+
+[[function]]
+name = "clearAttentionDirection"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Clears this mod's attention direction (`setAttentionDirection`); other mods' directions stand. The first \
+remaining running mod in load order with a direction wins; if none remain, Link's attention system uses Link's own \
+facing again. Nothing set by this mod: nothing done."""
+
+[[function]]
 name = "magic"
 since = "0.1"
 permission = "state.read"
