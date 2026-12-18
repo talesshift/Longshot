@@ -39,6 +39,23 @@ project.
 > need your own copy. Everything the build creates (`longshot-game.exe`, the generated code, the shader caches and your
 > saves) comes from your game and stays on your PC. Never share those files.
 
+## About this fork (`talesshift/Longshot`)
+
+This fork extends Longshot's **TypeScript / JavaScript Mod API** on branch **[`feat/attention-camera-direction`](https://github.com/talesshift/Longshot/tree/feat/attention-camera-direction)** (kept clean of fork-only README changes for upstream PR submission to `MagicBeanDev/Longshot`):
+
+- **Player Attention & Lock-On Mod API (`player.*`):**
+  - `player.setAttentionDirection` / `clearAttentionDirection`: override Link's horizontal attention vector so Navi hover and initial Z-Targeting follow camera aim while keeping actor-owned zones intact.
+  - `player.setAttentionScoring` / `clearAttentionScoring`: customize target scoring (`lineWeight`, `distanceWeight`, `angleWeight`, `maxAngle`, `rangeScale`, `maxDistance`, `nativePriorityWeight`, `hysteresisScale`, and `receiverOwnedMode`), scoped safely to `LockOn` with boss-safe range ceilings (e.g., Bongo Bongo 40 m, Twinrova 36 m).
+  - `player.attentionCandidates`: inspect Link's live Z-targeting candidate list in priority order.
+  - `player.preferTarget` lock-on pick refinement (`site_pick` slot-0 handling) for smooth in-lock target switching without unwanted re-lock transitions.
+- **Camera Control Mod API (`camera.*`):**
+  - `camera.nudge`: smooth relative yaw/pitch rotation in free-camera states alongside controller and native mouse look.
+  - `camera.suppressAutoCenter`: suppress built-in movement yaw centering via mod handle without altering Controls settings.
+  - `camera.suppressLockOnLook`: suppress mouse-look orbit during lock-on while keeping look telemetry available.
+  - `camera.lookDelta`: read per-frame mouse delta, right-stick look activity, and free-camera status.
+
+Companion mod using these APIs: **[talesshift/longshot-camera-target-lock](https://github.com/talesshift/longshot-camera-target-lock)**.
+
 ## Install and play
 
 ### [🪟 &nbsp;Download for Windows](https://longshot.magicbean.dev/download/launcher/windows)
