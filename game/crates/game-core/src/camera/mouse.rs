@@ -33,7 +33,7 @@
 //! remainder for the wrap).
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
 
 use host_sys::movie::Cam;
 
@@ -240,14 +240,46 @@ impl MouseLook {
 
     /// One update of the player camera at `cam`, before it reads its input.
     pub(crate) fn update(&mut self, h: &mut impl Host, cam: u64) {
+        let (nudge_yaw, nudge_pitch) = take_nudge();
         if cam == 0 {
+            set_telemetry_camera_state(false, false);
             return;
         }
         // (no recording written or played: the mouse camera's row first, and nothing of the guest's read while it is
         // off. With one, every update goes through it, the native camera on or not)
         let recorded = h.movie_active();
         let native = if recorded { None } else { Some(h.on()) };
-        if native == Some(false) || !looks_like_camera(cam) {
+        if !looks_like_camera(cam) {
+            set_telemetry_camera_state(false, false);
+            return;
+        }
+        let now = h.now();
+        if native == Some(false) {
+            let state = layout::PLAYER_CAMERA_STATE.read(cam);
+            let held = h.held();
+            let free_ctrl = h.nodes_free();
+            let is_free = state.is_some_and(|s| layout::PLAYER_CAMERA_FREE.contains(&s))
+                && free_ctrl
+                && !h.loading()
+                && !h.event()
+                && !self.nodes.other_recent(now);
+            set_telemetry_camera_state(is_free, held);
+            if held {
+                record_manual_activity(now);
+            }
+            if is_free
+                && (nudge_yaw != 0.0 || nudge_pitch != 0.0)
+                && let (Some(yaw), Some(pitch)) =
+                    (layout::PLAYER_CAMERA_YAW.read(cam), layout::PLAYER_CAMERA_PITCH.read(cam))
+            {
+                let lo = crate::mem::read::<f32>(cam, layout::PLAYER_CAMERA_LIMITS).unwrap_or(f32::NAN);
+                let hi = crate::mem::read::<f32>(cam, layout::PLAYER_CAMERA_LIMITS + 4).unwrap_or(f32::NAN);
+                let (ny, np) = apply_nudge_angles(yaw, pitch, nudge_yaw, nudge_pitch, lo, hi);
+                if ny.is_finite() && np.is_finite() {
+                    let _ = layout::PLAYER_CAMERA_YAW.write(cam, ny);
+                    let _ = layout::PLAYER_CAMERA_PITCH.write(cam, np);
+                }
+            }
             return;
         }
         // (the angles the game left in the camera: the aim's end below, and the trace)
@@ -273,6 +305,7 @@ impl MouseLook {
             return;
         };
         if !layout::PLAYER_CAMERA_FREE.contains(&state) {
+            set_telemetry_camera_state(false, false);
             h.away();
             self.target_ok = false; // (the game's angles may change while another camera owns the view)
             if !self.said[..self.nsaid].contains(&state) && self.nsaid < STATES_SAID {
@@ -311,6 +344,10 @@ impl MouseLook {
         if !free || (aim_recent && !keep_aim && !self.nodes.aim_kept) || turn_recent {
             // (a menu, an item wheel, a lock-on: the game's camera, and the motion is the right stick's; or another
             // node's)
+            set_telemetry_camera_state(false, held);
+            if held {
+                record_manual_activity(now);
+            }
             self.target_ok = false;
             self.nodes.aim_kept = false;
             let did = if free { "left to the game (yield)" } else { "left to the game (not free)" };
@@ -383,6 +420,7 @@ impl MouseLook {
             && let Some((dx, dy)) = h.take()
             && (dx != 0 || dy != 0)
         {
+            record_mouse_motion(dx, dy, now);
             let (sens, invert_x, invert_y) = (h.sensitivity(), h.inverted(false), h.inverted(true));
             (dyaw, dpitch) = turn(dx, dy, sens, invert_x, invert_y);
             moved = true;
@@ -407,6 +445,17 @@ impl MouseLook {
             mc.dpitch = dpitch;
         }
         end(h, movie, &mc);
+        let is_free_now = !recorded && free && !settling && !h.event() && !aim_recent && !turn_recent && !self.nodes.other_recent(now);
+        set_telemetry_camera_state(is_free_now, held);
+        if held {
+            record_manual_activity(now);
+        }
+        if is_free_now && (nudge_yaw != 0.0 || nudge_pitch != 0.0) {
+            let lo = crate::mem::read::<f32>(cam, layout::PLAYER_CAMERA_LIMITS).unwrap_or(f32::NAN);
+            let hi = crate::mem::read::<f32>(cam, layout::PLAYER_CAMERA_LIMITS + 4).unwrap_or(f32::NAN);
+            (self.target_yaw, self.target_pitch) =
+                apply_nudge_angles(self.target_yaw, self.target_pitch, nudge_yaw, nudge_pitch, lo, hi);
+        }
         // (put back every frame. Never a NaN or an infinity: the angles start again from the game's next update)
         if !self.target_yaw.is_finite() || !self.target_pitch.is_finite() {
             self.target_ok = false;
@@ -525,6 +574,205 @@ pub(crate) fn apply(yaw: f32, pitch: f32, dyaw: f32, dpitch: f32, lo: f32, hi: f
         pitch = hi;
     }
     (yaw, pitch)
+}
+
+/// Applies a mod's `camera.nudge` deltas (`+nudge_yaw` turns counter-clockwise/+x from +z; `+nudge_pitch` tilts down).
+pub(crate) fn apply_nudge_angles(
+    yaw: f32,
+    pitch: f32,
+    nudge_yaw: f32,
+    nudge_pitch: f32,
+    lo: f32,
+    hi: f32,
+) -> (f32, f32) {
+    apply(yaw, pitch, -nudge_yaw, nudge_pitch, lo, hi)
+}
+
+/// Maximum per-frame camera nudge magnitude in degrees.
+pub const NUDGE_MAX_DEG: f32 = 30.0;
+
+struct NudgeState {
+    packed: AtomicU64,
+}
+
+impl NudgeState {
+    const fn new() -> Self {
+        Self { packed: AtomicU64::new(0) }
+    }
+}
+
+/// Snapshot of manual camera look activity and whether the gameplay camera is in free third-person control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LookDelta {
+    /// Raw horizontal mouse motion counts since last sample.
+    pub mouse_dx: i32,
+    /// Raw vertical mouse motion counts since last sample.
+    pub mouse_dy: i32,
+    /// Whether the player's right stick is actively steering the camera.
+    pub stick_active: bool,
+    /// Whether the player camera is in free control (not in lock-on, aiming, riding, or cutscene).
+    pub free_camera: bool,
+    /// Milliseconds elapsed since last manual mouse or right-stick look activity.
+    pub last_manual_ms: i64,
+}
+
+struct LookTelemetry {
+    mouse_dx: AtomicI32,
+    mouse_dy: AtomicI32,
+    stick_active: AtomicBool,
+    free_camera: AtomicBool,
+    last_manual_ns: AtomicI64,
+}
+
+impl LookTelemetry {
+    const fn new() -> Self {
+        Self {
+            mouse_dx: AtomicI32::new(0),
+            mouse_dy: AtomicI32::new(0),
+            stick_active: AtomicBool::new(false),
+            free_camera: AtomicBool::new(true),
+            last_manual_ns: AtomicI64::new(0),
+        }
+    }
+}
+
+#[cfg(not(any(test, feature = "fake")))]
+static NUDGE: NudgeState = NudgeState::new();
+#[cfg(not(any(test, feature = "fake")))]
+static TELEMETRY: LookTelemetry = LookTelemetry::new();
+
+#[cfg(any(test, feature = "fake"))]
+std::thread_local! {
+    static NUDGE: NudgeState = const { NudgeState::new() };
+    static TELEMETRY: LookTelemetry = const { LookTelemetry::new() };
+}
+
+fn with_nudge<R>(f: impl FnOnce(&NudgeState) -> R) -> R {
+    #[cfg(not(any(test, feature = "fake")))]
+    {
+        f(&NUDGE)
+    }
+    #[cfg(any(test, feature = "fake"))]
+    {
+        NUDGE.with(f)
+    }
+}
+
+fn with_telemetry<R>(f: impl FnOnce(&LookTelemetry) -> R) -> R {
+    #[cfg(not(any(test, feature = "fake")))]
+    {
+        f(&TELEMETRY)
+    }
+    #[cfg(any(test, feature = "fake"))]
+    {
+        TELEMETRY.with(f)
+    }
+}
+
+/// Queues a smooth yaw/pitch nudge (clamped to `[-NUDGE_MAX_DEG, NUDGE_MAX_DEG]`) for the next camera update.
+pub(crate) fn queue_nudge(dyaw: f32, dpitch: f32) {
+    if !dyaw.is_finite() || !dpitch.is_finite() {
+        return;
+    }
+    with_nudge(|n| {
+        let mut cur = n.packed.load(Ordering::Relaxed);
+        loop {
+            let cy = f32::from_bits(cur as u32);
+            let cp = f32::from_bits((cur >> 32) as u32);
+            let ny = (cy + dyaw).clamp(-NUDGE_MAX_DEG, NUDGE_MAX_DEG);
+            let np = (cp + dpitch).clamp(-NUDGE_MAX_DEG, NUDGE_MAX_DEG);
+            let next = u64::from(ny.to_bits()) | (u64::from(np.to_bits()) << 32);
+            match n.packed.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(v) => cur = v,
+            }
+        }
+    });
+}
+
+pub(crate) fn take_nudge() -> (f32, f32) {
+    let bits = with_nudge(|n| n.packed.swap(0, Ordering::Relaxed));
+    (f32::from_bits(bits as u32), f32::from_bits((bits >> 32) as u32))
+}
+
+pub(crate) fn record_mouse_motion(dx: i32, dy: i32, now_ns: i64) {
+    with_telemetry(|t| {
+        t.mouse_dx.fetch_add(dx, Ordering::Relaxed);
+        t.mouse_dy.fetch_add(dy, Ordering::Relaxed);
+        t.last_manual_ns.store(now_ns, Ordering::Relaxed);
+    });
+}
+
+pub(crate) fn record_manual_activity(now_ns: i64) {
+    with_telemetry(|t| {
+        t.last_manual_ns.store(now_ns, Ordering::Relaxed);
+    });
+}
+
+pub(crate) fn set_telemetry_camera_state(free_camera: bool, stick_active: bool) {
+    with_telemetry(|t| {
+        t.free_camera.store(free_camera, Ordering::Relaxed);
+        t.stick_active.store(stick_active, Ordering::Relaxed);
+    });
+}
+
+/// Samples accumulated mouse motion and free/manual telemetry, resetting the per-frame mouse delta to 0.
+pub(crate) fn sample_look_delta() -> LookDelta {
+    let now = host_sys::time::now_ns();
+    with_telemetry(|t| {
+        let last = t.last_manual_ns.load(Ordering::Relaxed);
+        let last_manual_ms = if last <= 0 { 1_000_000 } else { now.saturating_sub(last) / 1_000_000 };
+        LookDelta {
+            mouse_dx: t.mouse_dx.swap(0, Ordering::Relaxed),
+            mouse_dy: t.mouse_dy.swap(0, Ordering::Relaxed),
+            stick_active: t.stick_active.load(Ordering::Relaxed),
+            free_camera: t.free_camera.load(Ordering::Relaxed),
+            last_manual_ms,
+        }
+    })
+}
+
+/// Resets fake-game nudge and look telemetry state.
+#[cfg(any(test, feature = "fake"))]
+pub(crate) fn fake_reset_extensions() {
+    with_nudge(|n| n.packed.store(0, Ordering::Relaxed));
+    with_telemetry(|t| {
+        t.mouse_dx.store(0, Ordering::Relaxed);
+        t.mouse_dy.store(0, Ordering::Relaxed);
+        t.stick_active.store(false, Ordering::Relaxed);
+        t.free_camera.store(true, Ordering::Relaxed);
+        t.last_manual_ns.store(0, Ordering::Relaxed);
+    });
+}
+
+/// Sets fake-game look telemetry fields (only used in `modtool`'s FakeGame harness).
+#[cfg(feature = "fake")]
+pub(crate) fn fake_set_look_delta(
+    mouse_dx: Option<i32>,
+    mouse_dy: Option<i32>,
+    stick_active: Option<bool>,
+    free_camera: Option<bool>,
+    last_manual_ms: Option<i64>,
+) {
+    with_telemetry(|t| {
+        if let Some(dx) = mouse_dx {
+            t.mouse_dx.store(dx, Ordering::Relaxed);
+        }
+        if let Some(dy) = mouse_dy {
+            t.mouse_dy.store(dy, Ordering::Relaxed);
+        }
+        if let Some(sa) = stick_active {
+            t.stick_active.store(sa, Ordering::Relaxed);
+        }
+        if let Some(fc) = free_camera {
+            t.free_camera.store(fc, Ordering::Relaxed);
+        }
+        if let Some(ms) = last_manual_ms {
+            let now = host_sys::time::now_ns();
+            let ns = now.saturating_sub(ms.max(0).saturating_mul(1_000_000));
+            t.last_manual_ns.store(ns.max(1), Ordering::Relaxed);
+        }
+    });
 }
 
 /// C's `remainderf(x, 360.0f)`: `x` less the nearest multiple of 360 (ties to the even multiple), exact.

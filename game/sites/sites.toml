@@ -3347,6 +3347,78 @@ signature_offset = 0x120
 signature = "910ca268 3dc0d263 1e204008 3dc00101 5e140462 5e140420 1e202008"   # (add x8, x19, #0x328; ldr q3, [x19, #0x340]; fmov s8, s0; ldr q1, [x8]; mov s2, v3.s[2]; mov s0, v1.s[2]; fcmp s0, #0.0)
 builds.e0f3ccfa = { fn = "f_807a9200", offset = 0x138 }
 
+[[site]]
+name = "player.attentionScoreWeight"
+engine = "hos_site_player_attention_score_weight"
+doc = "AttentionSystem's priority scorer has computed native angleFactor (s0) and distFactor (s8) before multiplying them (x19 receiver actor): mods' scoring weights replace s0 and set s8 to 1"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:receiver", "s0:f32:angle", "s8:f32:dist"]
+signature_offset = 0x1a4
+signature = "2d488aa1 1e280800 1e2f2823 1e213841 1f010c00"   # (ldp s1, s2, [x21, #0x44]; fmul s0, s0, s8; fadd s3, s1, s15; fsub s1, s2, s1; fmadd s0, s0, s1, s3)
+builds.e0f3ccfa = { fn = "f_807a9200", offset = 0x1a8 }
+
+[[site]]
+name = "player.attentionRange"
+engine = "hos_site_player_attention_range"
+doc = "AttentionSystem's candidate range check has computed effective distance radius s0 before squaring it (x24 receiver actor, x26 attention client): mods' scoring scales or caps s0"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x24:ptr:receiver", "x26:ptr:client", "s0:f32:range"]
+signature_offset = 0xe80
+signature = "1e212800 1e280901 1e290800 bd412be9 1e200800 1f090521 1e212000 54003044"
+builds.e0f3ccfa = { fn = "f_807a9600", offset = 0xe90 }
+
+[[site]]
+name = "player.attentionRangeOther"
+engine = "hos_site_player_attention_range_other"
+doc = "AttentionSystem's candidate range check (other copy) has computed effective distance radius s0 before squaring it (x24 receiver actor, x26 attention client): mods' scoring scales or caps s0"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x24:ptr:receiver", "x26:ptr:client", "s0:f32:range"]
+signature_offset = 0x1e7c
+signature = "1e212800 1e280901 1e290800 bd4143e9 1e200800 1f090521 1e212000 54003544"
+builds.e0f3ccfa = { fn = "f_807a9600", offset = 0x1e8c }
+
+[[site]]
+name = "player.attentionBroadRange"
+engine = "hos_site_player_attention_broad_range"
+doc = "AttentionSystem's pre-check has loaded squared broad-phase range s1 before comparing s0 (dx^2+dy^2+dz^2) (x24 receiver attention component): mods' scoring scales s1"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x24:ptr:component", "s1:f32:rangeSq"]
+signature_offset = 0x1fd8
+signature = "1e220842 1f000800 1f010020 1e270101 1e212000 54ffc3ed 3100063f"
+builds.e0f3ccfa = { fn = "f_807a9600", offset = 0x1fe8 }
+
+[[site]]
+name = "player.attentionCone"
+engine = "hos_site_player_attention_cone"
+doc = "AttentionSystem's cone check has clamped half-angle s10 in degrees before multiplying by pi/180 (x24 receiver actor, x26 attention client): mods' maxAngle overrides s10"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x24:ptr:receiver", "x26:ptr:client", "s10:f32:coneDeg"]
+signature_offset = 0x160c
+signature = "1e212000 1e20cc2a 1e2d2921 1e204100 94000000/fc000000 1e2e8941 b940fff1 f9406fe1"
+builds.e0f3ccfa = { fn = "f_807a9600", offset = 0x1614 }
+
+[[site]]
+name = "player.attentionConeOther"
+engine = "hos_site_player_attention_cone_other"
+doc = "AttentionSystem's cone check (other copy) has clamped half-angle s10 in degrees before multiplying by pi/180 (x24 receiver actor, x26 attention client): mods' maxAngle overrides s10"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x24:ptr:receiver", "x26:ptr:client", "s10:f32:coneDeg"]
+signature_offset = 0x2700
+signature = "1e212000 1e20cc2a 1e2d2921 1e204100 94000000/fc000000 1e2e8941 b940fff1 a94ec3e1"
+builds.e0f3ccfa = { fn = "f_807a9600", offset = 0x2708 }
+
 # The mods' rewards (docs/dev/reference/items.md, "What a placement gives").
 [[site]]
 name = "rewards.drop"

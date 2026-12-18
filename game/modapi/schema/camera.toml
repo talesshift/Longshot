@@ -61,3 +61,46 @@ params = [
 ]
 returns = { type = "bool", doc = "True when the eye follows it; false when the actor is not listed now (gone, or the actors are not watched)." }
 throws = ["StaleHandleError"]
+
+[[function]]
+name = "nudge"
+since = "0.1"
+permission = "camera.write"
+contexts = ["mod"]
+doc = """Applies a smooth relative rotation (`yaw` and optional `pitch`, in degrees within -30 to 30) to the game's free \
+player camera at its next update, working consistently with both controller and native mouse look while keeping wall \
+collision and cutscenes untouched. Outside free states (Z-targeting, aiming, riding, cutscenes) the nudge is ignored."""
+params = [{ name = "delta", type = "CameraNudge", doc = "Relative yaw/pitch rotation in degrees." }]
+throws = ["ArgumentError"]
+
+[[function]]
+name = "suppressAutoCenter"
+since = "0.1"
+permission = "camera.write"
+contexts = ["mod"]
+doc = """Suppresses the game's built-in movement yaw centering while the handle stands (without changing the player's \
+Controls setting), so a mod can drive its own follow camera cleanly. Released on `release()`, a `using` block's end, \
+or when the mod stops."""
+returns = { type = "CameraAutoCenterSuppress", doc = "The suppression handle." }
+throws = ["LimitError"]
+
+[[function]]
+name = "suppressLockOnLook"
+since = "0.1"
+permission = "camera.write"
+contexts = ["mod"]
+doc = """Suppresses mouse-look orbiting during Z-targeting / lock-on while the handle stands, keeping the lock-on camera \
+fixed on the target while still capturing mouse movement for `camera.lookDelta()`. Released on `release()`, a `using` \
+block's end, or when the mod stops."""
+returns = { type = "CameraLockOnLookSuppress", doc = "The suppression handle." }
+throws = ["LimitError"]
+
+[[function]]
+name = "lookDelta"
+since = "0.1"
+permission = "input.read"
+contexts = ["mod"]
+cache = "frame"
+doc = """Reads manual mouse motion accumulated since the last frame (outside menus), right-stick look activity, and \
+whether the gameplay camera is in free third-person control."""
+returns = { type = "CameraLookDelta", doc = "This frame's frozen camera look telemetry." }

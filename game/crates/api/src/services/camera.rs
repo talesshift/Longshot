@@ -9,8 +9,9 @@
 use game_sites::MainThread;
 
 use crate::bindings::{
-    CameraAngles, CameraApi, CameraAttach, CameraLens, CameraLook, CameraOverrideApi, CameraRig, CameraState, Feature,
-    GameMode, GamePauseApi, HandleType, Vec3,
+    CameraAngles, CameraApi, CameraAttach, CameraAutoCenterSuppressApi, CameraLens, CameraLockOnLookSuppressApi,
+    CameraLook, CameraLookDelta, CameraNudge, CameraOverrideApi, CameraRig, CameraState, Feature, GameMode,
+    GamePauseApi, HandleType, Vec3,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -335,6 +336,12 @@ pub(crate) struct CameraService {
     turned_ns: i64,
     /// The mods' field-of-view factors (`setFovScale`), in the order they were first set, each a live effect.
     fov_scales: Vec<(ModId, f64, LiveKey)>,
+    /// Handles suppressing the native follow camera's auto-centering (`camera.suppressAutoCenter`).
+    auto_center_suppress: Slots<LiveKey>,
+    /// Handles suppressing mouse-look orbit during Z-targeting (`camera.suppressLockOnLook`).
+    lock_on_look_suppress: Slots<LiveKey>,
+    /// Cached look delta snapshot for the current frame (`camera.lookDelta`).
+    look_delta: Option<(i64, CameraLookDelta)>,
 }
 
 impl Default for CameraService {
@@ -354,6 +361,9 @@ impl Default for CameraService {
             proj_frame: -1,
             turned_ns: 0,
             fov_scales: Vec::new(),
+            auto_center_suppress: Slots::new(HandleType::CameraAutoCenterSuppress, HOLDS_MAX),
+            lock_on_look_suppress: Slots::new(HandleType::CameraLockOnLookSuppress, HOLDS_MAX),
+            look_delta: None,
         }
     }
 }
@@ -934,6 +944,24 @@ impl Services {
         self.claims.borrow_mut().release(main, id.as_str(), "camera");
         Some(o.key)
     }
+
+    fn auto_center_suppress_drop(&self, main: &MainThread, id: &ModId, h: Handle) -> Option<LiveKey> {
+        let mut c = self.camera.borrow_mut();
+        let key = c.auto_center_suppress.remove(id, h)?;
+        let active = c.auto_center_suppress.len() > 0;
+        drop(c);
+        game_core::camera::set_mod_suppress_auto_center(main, active);
+        Some(key)
+    }
+
+    fn lock_on_look_suppress_drop(&self, main: &MainThread, id: &ModId, h: Handle) -> Option<LiveKey> {
+        let mut c = self.camera.borrow_mut();
+        let key = c.lock_on_look_suppress.remove(id, h)?;
+        let active = c.lock_on_look_suppress.len() > 0;
+        drop(c);
+        game_core::camera::set_mod_suppress_lock_on_look(main, active);
+        Some(key)
+    }
 }
 
 impl CameraApi for Services {
@@ -1031,6 +1059,107 @@ impl CameraApi for Services {
             s.override_release(main, &owner, h);
         });
         Ok(h)
+    }
+
+    fn nudge(&self, cx: &mut CallCx<'_>, delta: &CameraNudge) -> ApiResult<()> {
+        let main = cx.main()?;
+        let yaw = delta.yaw.unwrap_or(0.0);
+        let pitch = delta.pitch.unwrap_or(0.0);
+        if !yaw.is_finite() || !(-30.0..=30.0).contains(&yaw) {
+            return Err(ApiError::argument(format!("camera.nudge yaw must be finite in -30..=30, given {yaw}")));
+        }
+        if !pitch.is_finite() || !(-30.0..=30.0).contains(&pitch) {
+            return Err(ApiError::argument(format!("camera.nudge pitch must be finite in -30..=30, given {pitch}")));
+        }
+        #[allow(clippy::cast_possible_truncation, reason = "bounded to [-30, 30] degrees for f32 camera fields")]
+        game_core::camera::queue_nudge(main, yaw as f32, pitch as f32);
+        Ok(())
+    }
+
+    fn suppress_auto_center(&self, cx: &mut CallCx<'_>) -> ApiResult<Handle> {
+        let main = cx.main()?;
+        let id = cx.mod_id.clone();
+        let h = self
+            .camera
+            .borrow_mut()
+            .auto_center_suppress
+            .insert(&id, LiveKey::default())
+            .ok_or_else(|| ApiError::limit(format!("{HOLDS_MAX} auto-center suppressions held already")))?;
+        game_core::camera::set_mod_suppress_auto_center(main, true);
+        let owner = id.clone();
+        let live = self.live_add(main, &id, "camera auto-centering suppressed (camera.suppressAutoCenter)".into(), move |s, m| {
+            s.auto_center_suppress_drop(m, &owner, h);
+        });
+        if let Some(k) = self.camera.borrow_mut().auto_center_suppress.get_mut(&id, h) {
+            *k = live;
+        }
+        Ok(h)
+    }
+
+    fn suppress_lock_on_look(&self, cx: &mut CallCx<'_>) -> ApiResult<Handle> {
+        let main = cx.main()?;
+        let id = cx.mod_id.clone();
+        let h = self
+            .camera
+            .borrow_mut()
+            .lock_on_look_suppress
+            .insert(&id, LiveKey::default())
+            .ok_or_else(|| ApiError::limit(format!("{HOLDS_MAX} lock-on look suppressions held already")))?;
+        game_core::camera::set_mod_suppress_lock_on_look(main, true);
+        let owner = id.clone();
+        let live = self.live_add(
+            main,
+            &id,
+            "lock-on mouse look suppressed (camera.suppressLockOnLook)".into(),
+            move |s, m| {
+                s.lock_on_look_suppress_drop(m, &owner, h);
+            },
+        );
+        if let Some(k) = self.camera.borrow_mut().lock_on_look_suppress.get_mut(&id, h) {
+            *k = live;
+        }
+        Ok(h)
+    }
+
+    fn look_delta(&self, _cx: &mut CallCx<'_>) -> ApiResult<CameraLookDelta> {
+        let frame = self.frame_no();
+        let mut c = self.camera.borrow_mut();
+        if let Some((cached_frame, cached)) = &c.look_delta
+            && *cached_frame == frame
+        {
+            return Ok(cached.clone());
+        }
+        let d = game_core::camera::sample_look_delta();
+        let val = CameraLookDelta {
+            frame,
+            mouse_dx: i64::from(d.mouse_dx),
+            mouse_dy: i64::from(d.mouse_dy),
+            stick_active: d.stick_active,
+            free_camera: d.free_camera,
+            last_manual_ms: d.last_manual_ms,
+        };
+        c.look_delta = Some((frame, val.clone()));
+        Ok(val)
+    }
+}
+
+impl CameraAutoCenterSuppressApi for Services {
+    fn release(&self, cx: &mut CallCx<'_>, this: Handle) -> ApiResult<()> {
+        let main = cx.main()?;
+        if let Some(k) = self.auto_center_suppress_drop(main, cx.mod_id, this) {
+            self.live_end(k);
+        }
+        Ok(())
+    }
+}
+
+impl CameraLockOnLookSuppressApi for Services {
+    fn release(&self, cx: &mut CallCx<'_>, this: Handle) -> ApiResult<()> {
+        let main = cx.main()?;
+        if let Some(k) = self.lock_on_look_suppress_drop(main, cx.mod_id, this) {
+            self.live_end(k);
+        }
+        Ok(())
     }
 }
 
@@ -1519,5 +1648,30 @@ mod tests {
         assert_eq!(wrap180(540.0), -180.0);
         let (yaw, pitch) = angles_of([0.0; 3], [0.0, 0.0, -1.0]);
         assert!((yaw.abs() - 180.0).abs() < 1e-9 && pitch == 0.0);
+    }
+
+    #[test]
+    fn nudge_validates_bounds_and_suppress_auto_center_cleans_up() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let s = Services::for_tests(Arc::new(MemDisk::new()));
+        let mut h = TestHost::default();
+        let id = ModId::new("me/cam");
+        {
+            let mut cx = CallCx::on_main(&main, &id, &mut h);
+            let bad = CameraApi::nudge(&s, &mut cx, &CameraNudge { yaw: Some(45.0), pitch: None }).unwrap_err();
+            assert_eq!(bad.class, ErrorClass::Argument);
+            CameraApi::nudge(&s, &mut cx, &CameraNudge { yaw: Some(10.0), pitch: Some(-2.5) }).unwrap();
+
+            let sup = CameraApi::suppress_auto_center(&s, &mut cx).unwrap();
+            assert!(game_core::camera::mod_suppress_auto_center());
+            CameraAutoCenterSuppressApi::release(&s, &mut cx, sup).unwrap();
+            assert!(!game_core::camera::mod_suppress_auto_center());
+
+            let lock_sup = CameraApi::suppress_lock_on_look(&s, &mut cx).unwrap();
+            assert!(game_core::camera::mod_suppress_lock_on_look());
+            CameraLockOnLookSuppressApi::release(&s, &mut cx, lock_sup).unwrap();
+            assert!(!game_core::camera::mod_suppress_lock_on_look());
+        }
     }
 }

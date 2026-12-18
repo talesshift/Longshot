@@ -1155,6 +1155,22 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         "attentionDirection" => Ok(json!(
             game_core::player::attention_direction().map(|[fx, fz]| f64::from(fx).atan2(f64::from(fz)).to_degrees())
         )),
+        // (Link's active custom attention scoring weights from player.setAttentionScoring, or null)
+        "attentionScoring" => Ok(json!(game_core::player::attention_scoring().map(|s| json!({
+            "angleWeight": s.angle_weight,
+            "distanceWeight": s.distance_weight,
+            "maxAngle": s.max_angle,
+            "lineWeight": s.line_weight,
+            "rangeScale": s.range_scale,
+            "maxDistance": s.max_distance,
+            "nativePriorityWeight": s.native_priority_weight,
+            "hysteresisScale": s.hysteresis_scale,
+            "receiverOwnedMode": match s.receiver_owned_mode {
+                game_core::player::ReceiverOwnedMode::Keep => "keep",
+                game_core::player::ReceiverOwnedMode::ExpandRange => "expandRange",
+                game_core::player::ReceiverOwnedMode::Full => "full",
+            },
+        })))),
         "writes" => {
             // (the game's trace of the mod's flag writes, oldest first: what became of each)
             let Some(s) = services else { return Ok(json!([])) };
@@ -1577,6 +1593,21 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "cameraView" => Ok(g.camera.view()),
+        "cameraNudges" => Ok(g.camera.nudges()),
+        "cameraAutoCenterSuppressed" => Ok(json!(game_core::camera::mod_suppress_auto_center())),
+        "cameraLockOnLookSuppressed" => Ok(json!(game_core::camera::mod_suppress_lock_on_look())),
+        "cameraSetLookDelta" => {
+            let i = |k: &str| a.get(k).and_then(J::as_i64);
+            let b = |k: &str| a.get(k).and_then(J::as_bool);
+            game_core::camera::fake_set_look_delta(
+                i("mouseDx").map(|v| v as i32),
+                i("mouseDy").map(|v| v as i32),
+                b("stickActive"),
+                b("freeCamera"),
+                i("lastManualMs"),
+            );
+            Ok(J::Null)
+        }
         "gameReads" => Ok(g.input.game_reads()),
         "presses" => Ok(J::Array(g.input.presses.clone())),
         "rumbles" => Ok(J::Array(g.input.rumbles.clone())),

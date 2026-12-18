@@ -951,6 +951,10 @@
     const camera = Object.freeze({
       set(view) { call("cameraSet", view ?? null); return self(); },
       get view() { return call("cameraView"); },
+      get nudges() { return call("cameraNudges"); },
+      get autoCenterSuppressed() { return call("cameraAutoCenterSuppressed"); },
+      get lockOnLookSuppressed() { return call("cameraLockOnLookSuppressed"); },
+      setLookDelta(opts) { call("cameraSetLookDelta", opts ?? {}); return self(); },
     });
     const members = {
       /** The renderer's frame statistics as longshot/stats reads them (null: none): longshot-testing.d.ts FakeStats */
@@ -1260,6 +1264,7 @@
       },
       get lockOnBlocked() { return call("lockOnBlocked"); },
       get attentionDirection() { return call("attentionDirection"); },
+      get attentionScoring() { return call("attentionScoring"); },
       selectUsable(item, { cancel = false } = {}) {
         if (!cancel) call("selectUsable", item);
         return self();

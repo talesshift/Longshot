@@ -16,7 +16,7 @@
 //! One write besides: [`lock_on_link_update`], Link's lock-on blocked by the mods, which his own update makes on his
 //! thread through the game's own clear (`player.blockLockOn`).
 
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
 use crate::flags::{FlagKind, GameData};
 use crate::layout::player as layout;
@@ -680,22 +680,30 @@ pub fn site_pick(table: &PickTable, component: u64, node: u64) -> u64 {
     let n = layout::ATTENTION_CANDIDATES.read(component).unwrap_or(0).clamp(0, layout::CANDIDATES_MAX);
     let Some(nodes) = ptr_at(component, layout::ATTENTION_NODES) else { return node };
     let actor_of = |nd: u64| ptr_at(nd, layout::NODE_RECORD).and_then(|r| ptr_at(r, layout::CANDIDATE_ACTOR));
-    // (the best match so far: its entry's rank and its node)
-    let mut best: Option<(usize, u64)> = None;
+    // (the best match so far: its entry's rank, list index, and node)
+    let mut best: Option<(usize, u32, u64)> = None;
     for i in 0..n.unsigned_abs() {
         let Some(nd) = mem::read_ptr(nodes, u64::from(i) * 8).filter(|p| p & 7 == 0) else { continue };
         let Some(actor) = actor_of(nd) else { continue };
-        let ahead = best.map_or(entries.len(), |(r, _)| r);
+        let ahead = best.map_or(entries.len(), |(r, _, _)| r);
         let Some(rank) = entries[..ahead].iter().position(|e| e.actor == actor) else { continue };
         if crate::layout::actors::SERIAL.read(actor) != Some(entries[rank].serial) {
             continue;
         }
-        best = Some((rank, nd));
+        best = Some((rank, i, nd));
         if rank == 0 {
             break;
         }
     }
-    let Some((_, nd)) = best else { return node };
+    let Some((_, idx, nd)) = best else { return node };
+    // Promote winning node into ATTENTION_NODES[0] under the list mutex so Block 2/3 (Navi, (A) Talk,
+    // lock-on camera) agree with system+0xb68 (`player.target()`).
+    if idx != 0
+        && let Some(first_slot) = mem::read_ptr(nodes, 0)
+    {
+        let _ = mem::write::<u64>(nodes, 0, nd);
+        let _ = mem::write::<u64>(nodes, u64::from(idx) * 8, first_slot);
+    }
     k.found.fetch_add(1, Ordering::Relaxed);
     if nd != node {
         k.changed.fetch_add(1, Ordering::Relaxed);
@@ -909,6 +917,464 @@ pub fn on_attention_score(cx: &mut game_sites::SiteCx<'_, '_>) -> i32 {
     0
 }
 
+/// The most mods that may set attention scoring weights at once.
+pub const ATTENTION_SCORING_MAX: usize = 64;
+
+/// How `player.setAttentionScoring` treats actor-owned attention zones (`exp=False` / `receiver_owned == 0`),
+/// such as Ganon's 145 deg lock-on cone, shopkeepers, signs, and tombstones.
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReceiverOwnedMode {
+    /// Leave native actor-owned ranges and cones untouched (progression-safe default).
+    #[default]
+    Keep = 0,
+    /// Allow gentle up to 1.5x range expansion without altering actor-owned cones or shrinking below native radius.
+    ExpandRange = 1,
+    /// Apply `range_scale` and widened `max_angle` to actor-owned zones too, never shrinking below native cone or radius when enlarging.
+    Full = 2,
+}
+
+impl ReceiverOwnedMode {
+    /// Decodes a byte stored in [`AttentionScoringState`], falling back to [`Self::Keep`].
+    #[must_use]
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::ExpandRange,
+            2 => Self::Full,
+            _ => Self::Keep,
+        }
+    }
+}
+
+/// Custom candidate priority scoring weights, range multiplier/ceiling, cone override, and priority-band controls (`player.setAttentionScoring`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AttentionScoring {
+    /// Exponent on normalized angle alignment `(0.5 * (1 + cos(theta))).powf(angle_weight)` (0..=32).
+    pub angle_weight: f32,
+    /// Exponent on native distance decay `dist_factor.powf(distance_weight)` (0..=8).
+    pub distance_weight: f32,
+    /// Half-angle cone limit in degrees (5..=180); overrides native cone & sets out-of-cone score to 0.
+    pub max_angle: f32,
+    /// Exponential decay per metre of perpendicular distance from the forward center aim ray (`2^(-line_weight * d_ray)`, 0..=4).
+    pub line_weight: f32,
+    /// Multiplier on native client detection radius in `f_807a9600` (0.25..=4.0, default 1.0).
+    pub range_scale: f32,
+    /// Hard maximum distance ceiling in metres (0 = disabled, otherwise capped to `<= max_distance` up to 60 m; when `range_scale >= 1.0`, bosses with larger native radii keep at least their native radius).
+    pub max_distance: f32,
+    /// Blend weight for native actor `[s1, s2]` priority bands on LockOn candidates (`0.0` = pure Multiply gradient, `1.0` = vanilla bands).
+    pub native_priority_weight: f32,
+    /// Scale factor for native `s15` lock-on/Navi stability hysteresis bonus on LockOn candidates (`0.0` = none, `1.0` = vanilla).
+    pub hysteresis_scale: f32,
+    /// How to handle actor-owned zones (`receiver_owned == 0`).
+    pub receiver_owned_mode: ReceiverOwnedMode,
+}
+
+impl Default for AttentionScoring {
+    fn default() -> Self {
+        Self {
+            angle_weight: 1.0,
+            distance_weight: 1.0,
+            max_angle: 180.0,
+            line_weight: 0.0,
+            range_scale: 1.0,
+            max_distance: 0.0,
+            native_priority_weight: 1.0,
+            hysteresis_scale: 1.0,
+            receiver_owned_mode: ReceiverOwnedMode::Keep,
+        }
+    }
+}
+
+/// Active attention scoring override, shared lock-free between the main thread and `player.attention*` sites.
+struct AttentionScoringState {
+    on: AtomicBool,
+    angle_bits: AtomicU32,
+    dist_bits: AtomicU32,
+    max_angle_bits: AtomicU32,
+    line_weight_bits: AtomicU32,
+    range_scale_bits: AtomicU32,
+    max_dist_bits: AtomicU32,
+    native_priority_bits: AtomicU32,
+    hysteresis_bits: AtomicU32,
+    receiver_owned_mode: AtomicU8,
+}
+
+impl AttentionScoringState {
+    const fn new() -> Self {
+        Self {
+            on: AtomicBool::new(false),
+            angle_bits: AtomicU32::new(1.0f32.to_bits()),
+            dist_bits: AtomicU32::new(1.0f32.to_bits()),
+            max_angle_bits: AtomicU32::new(180.0f32.to_bits()),
+            line_weight_bits: AtomicU32::new(0.0f32.to_bits()),
+            range_scale_bits: AtomicU32::new(1.0f32.to_bits()),
+            max_dist_bits: AtomicU32::new(0.0f32.to_bits()),
+            native_priority_bits: AtomicU32::new(1.0f32.to_bits()),
+            hysteresis_bits: AtomicU32::new(1.0f32.to_bits()),
+            receiver_owned_mode: AtomicU8::new(ReceiverOwnedMode::Keep as u8),
+        }
+    }
+}
+
+#[cfg(not(any(test, feature = "fake")))]
+static ATTENTION_SCORING: AttentionScoringState = AttentionScoringState::new();
+
+#[cfg(any(test, feature = "fake"))]
+std::thread_local! {
+    static ATTENTION_SCORING: AttentionScoringState = const { AttentionScoringState::new() };
+}
+
+fn with_attention_scoring<R>(f: impl FnOnce(&AttentionScoringState) -> R) -> R {
+    #[cfg(not(any(test, feature = "fake")))]
+    {
+        f(&ATTENTION_SCORING)
+    }
+    #[cfg(any(test, feature = "fake"))]
+    {
+        ATTENTION_SCORING.with(f)
+    }
+}
+
+/// Whether this build places `player.attentionScoreWeight`.
+#[must_use]
+pub fn attention_scoring_available() -> bool {
+    game_sites::placed("player.attentionScoreWeight")
+}
+
+fn attention_scoring_valid(c: AttentionScoring) -> bool {
+    c.angle_weight.is_finite()
+        && c.distance_weight.is_finite()
+        && c.max_angle.is_finite()
+        && c.line_weight.is_finite()
+        && c.range_scale.is_finite()
+        && c.max_distance.is_finite()
+        && c.native_priority_weight.is_finite()
+        && c.hysteresis_scale.is_finite()
+        && (0.0..=32.0).contains(&c.angle_weight)
+        && (0.0..=8.0).contains(&c.distance_weight)
+        && (5.0..=180.0).contains(&c.max_angle)
+        && (0.0..=4.0).contains(&c.line_weight)
+        && (0.25..=4.0).contains(&c.range_scale)
+        && (0.0..=60.0).contains(&c.max_distance)
+        && (0.0..=1.0).contains(&c.native_priority_weight)
+        && (0.0..=1.0).contains(&c.hysteresis_scale)
+}
+
+/// Publishes the mods' winning attention scoring parameters or clears them.
+pub fn set_attention_scoring(_main: &game_sites::MainThread, cfg: Option<AttentionScoring>) {
+    with_attention_scoring(|s| match cfg {
+        Some(c) if attention_scoring_valid(c) => {
+            s.angle_bits.store(c.angle_weight.to_bits(), Ordering::Relaxed);
+            s.dist_bits.store(c.distance_weight.to_bits(), Ordering::Relaxed);
+            s.max_angle_bits.store(c.max_angle.to_bits(), Ordering::Relaxed);
+            s.line_weight_bits.store(c.line_weight.to_bits(), Ordering::Relaxed);
+            s.range_scale_bits.store(c.range_scale.to_bits(), Ordering::Relaxed);
+            s.max_dist_bits.store(c.max_distance.to_bits(), Ordering::Relaxed);
+            s.native_priority_bits.store(c.native_priority_weight.to_bits(), Ordering::Relaxed);
+            s.hysteresis_bits.store(c.hysteresis_scale.to_bits(), Ordering::Relaxed);
+            s.receiver_owned_mode.store(c.receiver_owned_mode as u8, Ordering::Relaxed);
+            s.on.store(true, Ordering::Release);
+        }
+        _ => s.on.store(false, Ordering::Release),
+    });
+}
+
+/// Resets the fake game's attention scoring state at world start.
+#[cfg(feature = "fake")]
+pub fn fake_reset_attention_scoring() {
+    with_attention_scoring(|s| {
+        s.on.store(false, Ordering::Relaxed);
+        s.angle_bits.store(1.0f32.to_bits(), Ordering::Relaxed);
+        s.dist_bits.store(1.0f32.to_bits(), Ordering::Relaxed);
+        s.max_angle_bits.store(180.0f32.to_bits(), Ordering::Relaxed);
+        s.line_weight_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        s.range_scale_bits.store(1.0f32.to_bits(), Ordering::Relaxed);
+        s.max_dist_bits.store(0.0f32.to_bits(), Ordering::Relaxed);
+        s.native_priority_bits.store(1.0f32.to_bits(), Ordering::Relaxed);
+        s.hysteresis_bits.store(1.0f32.to_bits(), Ordering::Relaxed);
+        s.receiver_owned_mode.store(ReceiverOwnedMode::Keep as u8, Ordering::Relaxed);
+    });
+}
+
+/// Current active attention scoring parameters, if any mod sets them. Lock-free, any thread.
+#[must_use]
+pub fn attention_scoring() -> Option<AttentionScoring> {
+    with_attention_scoring(|s| {
+        if !s.on.load(Ordering::Acquire) {
+            return None;
+        }
+        let cfg = AttentionScoring {
+            angle_weight: f32::from_bits(s.angle_bits.load(Ordering::Relaxed)),
+            distance_weight: f32::from_bits(s.dist_bits.load(Ordering::Relaxed)),
+            max_angle: f32::from_bits(s.max_angle_bits.load(Ordering::Relaxed)),
+            line_weight: f32::from_bits(s.line_weight_bits.load(Ordering::Relaxed)),
+            range_scale: f32::from_bits(s.range_scale_bits.load(Ordering::Relaxed)),
+            max_distance: f32::from_bits(s.max_dist_bits.load(Ordering::Relaxed)),
+            native_priority_weight: f32::from_bits(s.native_priority_bits.load(Ordering::Relaxed)),
+            hysteresis_scale: f32::from_bits(s.hysteresis_bits.load(Ordering::Relaxed)),
+            receiver_owned_mode: ReceiverOwnedMode::from_u8(s.receiver_owned_mode.load(Ordering::Relaxed)),
+        };
+        attention_scoring_valid(cfg).then_some(cfg)
+    })
+}
+
+/// Computes the combined priority factor replacing `native_angle * native_dist` in `f_807a9200`.
+#[must_use]
+pub fn compute_attention_score_factor(native_angle: f32, native_dist: f32, dist_2d: f32, cfg: AttentionScoring) -> f32 {
+    if !native_angle.is_finite() || !native_dist.is_finite() {
+        return 0.0;
+    }
+    // f_807a9200 computes angle_factor = (0.45 * cos(theta) + 0.55) ^ 0.1.
+    let cos_theta = ((f64::from(native_angle).clamp(0.0, 1.0).powi(10) - 0.55) / 0.45).clamp(-1.0, 1.0);
+    let theta_deg = cos_theta.acos().to_degrees();
+    if theta_deg > f64::from(cfg.max_angle) {
+        return 0.0;
+    }
+    let d2 = if dist_2d.is_finite() && dist_2d >= 0.0 { f64::from(dist_2d) } else { 0.0 };
+    let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
+    let d_ray = if cos_theta >= 0.0 { d2 * sin_theta } else { d2 };
+    let line_term = 2.0f64.powf(-f64::from(cfg.line_weight) * d_ray);
+    let angle_term = (0.5 * (1.0 + cos_theta)).clamp(0.0, 1.0).powf(f64::from(cfg.angle_weight));
+    let dist_term = f64::from(native_dist).clamp(0.0, 1.0).powf(f64::from(cfg.distance_weight));
+    (dist_term * line_term * angle_term).clamp(0.0, 1.0) as f32
+}
+
+/// Applies custom scoring weights to `s0` (combined factor) and `s8` (1.0), and optionally blends native `[s1, s2]`
+/// priority bands + `s15` hysteresis for LockOn candidates (`is_lock_on == true`), leaving `(A)` Talk/Check/Ocarina intact.
+pub fn apply_attention_score_weight(
+    g: &mut guest::GuestCtx<'_>,
+    cfg: Option<AttentionScoring>,
+    receiver_is_link: bool,
+    is_lock_on: bool,
+) {
+    if !receiver_is_link {
+        return;
+    }
+    let Some(c) = cfg else { return };
+    let native_angle = g.vreg_f32(layout::ATTENTION_SCORE_ANGLE_VREG);
+    let native_dist = g.vreg_f32(layout::ATTENTION_SCORE_DIST_VREG);
+    let dx = g.vreg_f32(layout::ATTENTION_SCORE_DX_VREG);
+    let dz = g.vreg_f32(layout::ATTENTION_SCORE_DZ_VREG);
+    let dist_2d = if dx.is_finite() && dz.is_finite() { dx.hypot(dz) } else { 0.0 };
+    let combined = compute_attention_score_factor(native_angle, native_dist, dist_2d, c);
+    g.set_vreg_f32(layout::ATTENTION_SCORE_ANGLE_VREG, combined);
+    g.set_vreg_f32(layout::ATTENTION_SCORE_DIST_VREG, 1.0);
+
+    if is_lock_on && (c.native_priority_weight < 1.0 - 1e-4 || c.hysteresis_scale < 1.0 - 1e-4) {
+        let s1 = g.vreg_f32(layout::ATTENTION_SCORE_MIN_PRIO_VREG);
+        let s2 = g.vreg_f32(layout::ATTENTION_SCORE_MAX_PRIO_VREG);
+        let s15 = g.vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG);
+        if s1.is_finite() && s2.is_finite() {
+            if combined <= 0.0 {
+                // Keep out-of-cone candidates at 0.0 so higher-tier targets outside maxAngle cannot steal lock-on.
+                g.set_vreg_f32(layout::ATTENTION_SCORE_ANGLE_VREG, 0.0);
+                g.set_vreg_f32(layout::ATTENTION_SCORE_DIST_VREG, 0.0);
+                g.set_vreg_f32(layout::ATTENTION_SCORE_MIN_PRIO_VREG, 0.0);
+                g.set_vreg_f32(layout::ATTENTION_SCORE_MAX_PRIO_VREG, 0.0);
+                g.set_vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG, 0.0);
+            } else {
+                let alpha = c.native_priority_weight.clamp(0.0, 1.0);
+                let beta = c.hysteresis_scale.clamp(0.0, 1.0);
+                let native_span = (s2 - s1).max(0.0);
+                let new_s1 = alpha * s1;
+                let new_s2 = new_s1 + (1.0 - alpha) + alpha * native_span;
+                let new_s15 = if s15.is_finite() { beta * s15 } else { 0.0 };
+                g.set_vreg_f32(layout::ATTENTION_SCORE_MIN_PRIO_VREG, new_s1);
+                g.set_vreg_f32(layout::ATTENTION_SCORE_MAX_PRIO_VREG, new_s2);
+                g.set_vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG, new_s15);
+            }
+        }
+    }
+}
+
+/// Returns the preferred target's table index (`0..`) when `candidate_actor` matches an entry in `player.lockOnPick`.
+fn preferred_target_rank(candidate_actor: u64) -> Option<usize> {
+    if candidate_actor == 0 {
+        return None;
+    }
+    let id = game_sites::TableId::by_name(PICK_TABLE)?;
+    let serial = crate::layout::actors::SERIAL.read(candidate_actor)?;
+    game_sites::rules::with_live::<PickTable, _>(id, |t| {
+        t.and_then(|table| table.entries().iter().position(|e| e.actor == candidate_actor && e.serial == serial))
+    })
+}
+
+/// Boosts `s15` (`fadd s3, s1, s15` in `f_807a9200`) and sets `s0 = 1.0, s8 = 1.0` when scoring Link's preferred actor,
+/// overcoming native per-actor priority bands `[s1, s2]` so `ATTENTION_NODES[0]`, Navi, `(A) Talk`, and camera agree.
+pub fn apply_preferred_score_boost(
+    g: &mut guest::GuestCtx<'_>,
+    rank: Option<usize>,
+    receiver_is_link: bool,
+) -> bool {
+    if !receiver_is_link {
+        return false;
+    }
+    let Some(r) = rank else { return false };
+    let boost = 10_000.0 - (r as f32) * 100.0;
+    g.set_vreg_f32(layout::ATTENTION_SCORE_ANGLE_VREG, 1.0);
+    g.set_vreg_f32(layout::ATTENTION_SCORE_DIST_VREG, 1.0);
+    g.set_vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG, boost);
+    true
+}
+
+/// Engine callback for `player.attentionScoreWeight` (worker thread).
+pub fn on_attention_score_weight(cx: &mut game_sites::SiteCx<'_, '_>) -> i32 {
+    let receiver = cx.guest().x(layout::ATTENTION_SCORE_RECEIVER_REG);
+    if actor() != Some(receiver) {
+        return 0;
+    }
+    let record = cx.guest().x(layout::ATTENTION_SCORE_RECORD_REG);
+    let candidate = if record != 0 { ptr_at(record, layout::CANDIDATE_ACTOR).unwrap_or(0) } else { 0 };
+    if apply_preferred_score_boost(cx.guest(), preferred_target_rank(candidate), true) {
+        return 0;
+    }
+    let Some(cfg) = attention_scoring() else { return 0 };
+    let is_lock_on =
+        record != 0 && layout::NODE_RECORD_ATTENTION_TYPE.read(record) == Some(layout::ATTENTION_TYPE_LOCK_ON);
+    apply_attention_score_weight(cx.guest(), Some(cfg), true, is_lock_on);
+    0
+}
+
+/// Scales/caps the candidate detection radius `s0` in `f_807a9600` with boss-safe ceiling and `ReceiverOwnedMode`.
+pub fn apply_attention_range(
+    g: &mut guest::GuestCtx<'_>,
+    cfg: Option<AttentionScoring>,
+    receiver_is_link: bool,
+    receiver_owned: bool,
+) {
+    if !receiver_is_link {
+        return;
+    }
+    let Some(c) = cfg else { return };
+    let r = g.vreg_f32(layout::ATTENTION_RANGE_VREG);
+    if !r.is_finite() || r <= 0.0 {
+        return;
+    }
+    let mut scaled = if receiver_owned {
+        if (c.range_scale - 1.0).abs() < 1e-4 && c.max_distance <= 0.0 {
+            return;
+        }
+        let s = r * c.range_scale;
+        if c.max_distance > 0.0 {
+            // Never shrink bosses with huge native radii (e.g., Bongo Bongo 40m, Twinrova 36m) below `r` when enlarging.
+            let ceiling = if c.range_scale >= 1.0 { c.max_distance.max(r) } else { c.max_distance };
+            s.min(ceiling)
+        } else {
+            s
+        }
+    } else {
+        match c.receiver_owned_mode {
+            ReceiverOwnedMode::Keep => return,
+            ReceiverOwnedMode::ExpandRange => {
+                let eff_scale = c.range_scale.clamp(1.0, 1.5);
+                if (eff_scale - 1.0).abs() < 1e-4 {
+                    return;
+                }
+                let s = r * eff_scale;
+                if c.max_distance > 0.0 { s.min(c.max_distance.max(r)) } else { s }
+            }
+            ReceiverOwnedMode::Full => {
+                if (c.range_scale - 1.0).abs() < 1e-4 && c.max_distance <= 0.0 {
+                    return;
+                }
+                let s = r * c.range_scale;
+                if c.max_distance > 0.0 {
+                    let ceiling = if c.range_scale >= 1.0 { c.max_distance.max(r) } else { c.max_distance };
+                    s.min(ceiling)
+                } else {
+                    s
+                }
+            }
+        }
+    };
+    if scaled.is_finite() && scaled > 0.1 {
+        scaled = scaled.max(0.1);
+        g.set_vreg_f32(layout::ATTENTION_RANGE_VREG, scaled);
+    }
+}
+
+/// Engine callback for `player.attentionRange` / `player.attentionRangeOther` (worker thread).
+pub fn on_attention_range(cx: &mut game_sites::SiteCx<'_, '_>) -> i32 {
+    let Some(cfg) = attention_scoring() else { return 0 };
+    let receiver = cx.guest().x(layout::ATTENTION_RANGE_RECEIVER_REG);
+    if actor() != Some(receiver) {
+        return 0;
+    }
+    let client = cx.guest().x(layout::ATTENTION_RANGE_CLIENT_REG);
+    let owned = client != 0 && layout::ATTENTION_CLIENT_RECEIVER_OWNED.read(client) == Some(1);
+    apply_attention_range(cx.guest(), Some(cfg), true, owned);
+    0
+}
+
+/// Expands/scales the broad-phase squared distance gate `s1` in `f_807a9600` when raising detection range.
+pub fn apply_attention_broad_range(
+    g: &mut guest::GuestCtx<'_>,
+    cfg: Option<AttentionScoring>,
+    receiver_is_link: bool,
+) {
+    if !receiver_is_link {
+        return;
+    }
+    let Some(c) = cfg else { return };
+    if c.range_scale <= 1.0 + 1e-4 && c.max_distance <= 0.0 {
+        return;
+    }
+    let range_sq = g.vreg_f32(layout::ATTENTION_BROAD_RANGE_SQ_VREG);
+    if !range_sq.is_finite() || range_sq <= 0.0 {
+        return;
+    }
+    let scale = c.range_scale.max(1.0);
+    let next = (range_sq * scale * scale).max(c.max_distance * c.max_distance);
+    if next.is_finite() && next > range_sq {
+        g.set_vreg_f32(layout::ATTENTION_BROAD_RANGE_SQ_VREG, next);
+    }
+}
+
+/// Engine callback for `player.attentionBroadRange` (worker thread).
+pub fn on_attention_broad_range(cx: &mut game_sites::SiteCx<'_, '_>) -> i32 {
+    let Some(cfg) = attention_scoring() else { return 0 };
+    let component = cx.guest().x(layout::ATTENTION_BROAD_RANGE_COMPONENT_REG);
+    let receiver = layout::ATTENTION_ACTOR.read(component);
+    let is_link = receiver.is_some() && receiver == actor();
+    apply_attention_broad_range(cx.guest(), Some(cfg), is_link);
+    0
+}
+
+/// Overrides the half-angle cone limit `s10` (degrees) for Link's receiver-owned cones, and optionally widens
+/// actor-owned cones when `receiver_owned_mode == ReceiverOwnedMode::Full` (never shrinking below native cone).
+pub fn apply_attention_cone(
+    g: &mut guest::GuestCtx<'_>,
+    cfg: Option<AttentionScoring>,
+    receiver_is_link: bool,
+    receiver_owned: bool,
+) {
+    if !receiver_is_link {
+        return;
+    }
+    let Some(c) = cfg else { return };
+    let angle = c.max_angle.clamp(5.0, 180.0);
+    if receiver_owned {
+        g.set_vreg_f32(layout::ATTENTION_CONE_DEG_VREG, angle);
+    } else if matches!(c.receiver_owned_mode, ReceiverOwnedMode::Full) {
+        let cur = g.vreg_f32(layout::ATTENTION_CONE_DEG_VREG);
+        let next = if cur.is_finite() && cur > 0.0 { cur.max(angle) } else { angle };
+        g.set_vreg_f32(layout::ATTENTION_CONE_DEG_VREG, next);
+    }
+}
+
+/// Engine callback for `player.attentionCone` / `player.attentionConeOther` (worker thread).
+pub fn on_attention_cone(cx: &mut game_sites::SiteCx<'_, '_>) -> i32 {
+    let Some(cfg) = attention_scoring() else { return 0 };
+    let receiver = cx.guest().x(layout::ATTENTION_CONE_RECEIVER_REG);
+    if actor() != Some(receiver) {
+        return 0;
+    }
+    let client = cx.guest().x(layout::ATTENTION_CONE_CLIENT_REG);
+    let owned = client != 0 && layout::ATTENTION_CLIENT_RECEIVER_OWNED.read(client) == Some(1);
+    apply_attention_cone(cx.guest(), Some(cfg), true, owned);
+    0
+}
+
 /// What Navi attends to now: the actor she flies to, which the target button would lock on to, and its kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attention {
@@ -953,6 +1419,49 @@ pub fn attention() -> Option<Attention> {
     let mode = layout::NAVI_MODE.copy(part)?;
     let kind = if mode == layout::NAVI_MODE_ATTEND { layout::NAVI_KIND.copy(part)? } else { mode };
     Some(Attention { target, kind })
+}
+
+/// Whether this build can read Link's live Z-targeting candidates (`player.attentionCandidates`):
+/// it names Link's attention component class (`Location::player_attentionClass`).
+#[must_use]
+pub fn attention_candidates_available() -> bool {
+    Location::player_attentionClass.addr() != 0
+}
+
+/// The actors currently in Link's attention component candidate list, in the game's priority order.
+/// Non-faulting copied reads (`Field::copy` / `mem::copy`), safe from any thread without locks.
+#[must_use]
+pub fn attention_candidates() -> Vec<crate::actors::ActorRef> {
+    let Some(link) = now_actor_copied() else { return Vec::new() };
+    let class = Location::player_attentionClass.addr();
+    if class == 0 {
+        return Vec::new();
+    }
+    let ptr = |base: u64, f: mem::Field<u64>| f.copy(base).filter(|&p| p != 0 && p & 7 == 0);
+    let Some(components) = ptr(link, layout::COMPONENTS) else { return Vec::new() };
+    let Some(component) = ptr(components, layout::COMPONENTS_ATTENTION) else { return Vec::new() };
+    if layout::ACTOR_VTABLE.copy(component) != Some(class) || layout::ATTENTION_ACTOR.copy(component) != Some(link) {
+        return Vec::new();
+    }
+    let count = layout::ATTENTION_CANDIDATES.copy(component).unwrap_or(0).clamp(0, layout::CANDIDATES_MAX);
+    if count <= 0 {
+        return Vec::new();
+    }
+    let Some(nodes) = ptr(component, layout::ATTENTION_NODES) else { return Vec::new() };
+    let mut out = Vec::with_capacity(count as usize);
+    for i in 0..count.unsigned_abs() {
+        let Some(nd) = mem::copy::<u64>(nodes, u64::from(i) * 8).filter(|&p| p != 0 && p & 7 == 0) else {
+            continue;
+        };
+        let Some(rec) = ptr(nd, layout::NODE_RECORD) else { continue };
+        let Some(act) = ptr(rec, layout::CANDIDATE_ACTOR) else { continue };
+        let Some(serial) = crate::layout::actors::SERIAL.copy(act).filter(|&s| s != 0) else { continue };
+        if out.iter().any(|e: &crate::actors::ActorRef| e.address == act) {
+            continue;
+        }
+        out.push(crate::actors::ActorRef { address: act, serial });
+    }
+    out
 }
 
 /// Link now (`game_player_read`). When he is not present, the position and velocity are not read; life, rupees and
@@ -1683,5 +2192,282 @@ mod tests {
 
         set_attention_direction(&main, None);
         assert_eq!(attention_direction(), None);
+    }
+
+    #[test]
+    fn attention_scoring_prioritizes_center_target_over_closer_side_target() {
+        let main = game_sites::MainThread::for_tests();
+        set_attention_scoring(&main, None);
+        assert_eq!(attention_scoring(), None);
+
+        let cfg = AttentionScoring {
+            angle_weight: 0.25,
+            distance_weight: 0.75,
+            max_angle: 65.0,
+            line_weight: 0.45,
+            range_scale: 2.0,
+            max_distance: 22.0,
+            ..AttentionScoring::default()
+        };
+        set_attention_scoring(&main, Some(cfg));
+        assert_eq!(attention_scoring(), Some(cfg));
+
+        // Exact native factor formula from f_807a9200:
+        let native_angle = |deg: f64| -> f32 { ((0.45 * deg.to_radians().cos() + 0.55).powf(0.1)) as f32 };
+        let native_dist = |dist_m: f64| -> f32 { 2.0f64.powf(-0.1 * (dist_m - 2.0).max(0.0)) as f32 };
+
+        // Middle target at 0 deg, 12m vs closer side target at 35 deg, 4m
+        let a_mid = native_angle(0.0);
+        let d_mid = native_dist(12.0);
+        let a_side = native_angle(35.0);
+        let d_side = native_dist(4.0);
+
+        // Confirm native game loses to the side target:
+        assert!(a_side * d_side > a_mid * d_mid, "native formula favors closer side target");
+
+        // With tuned Multiply (Radial * CenterLine * Angle), middle target beats closer off-line side target:
+        let mid_score = compute_attention_score_factor(a_mid, d_mid, 12.0, cfg);
+        let side_score = compute_attention_score_factor(a_side, d_side, 4.0, cfg);
+        assert!(mid_score > side_score, "mid {mid_score} must beat side {side_score}");
+
+        // Pure radial x center-line mode (angle_weight=0, max_angle=180) keeps radial symmetry behind Link (cos < 0):
+        let sym_cfg = AttentionScoring { angle_weight: 0.0, max_angle: 180.0, ..cfg };
+        let back_left = compute_attention_score_factor(native_angle(120.0), native_dist(5.0), 5.0, sym_cfg);
+        let straight_back = compute_attention_score_factor(native_angle(180.0), native_dist(5.0), 5.0, sym_cfg);
+        assert!((back_left - straight_back).abs() < 1e-5, "behind Link depends purely on radial distance");
+
+        // Outside maxAngle (70 > 65) scores 0:
+        let out_score = compute_attention_score_factor(native_angle(70.0), d_side, 4.0, cfg);
+        assert_eq!(out_score, 0.0);
+
+        let eval_native = |g: &guest::GuestCtx<'_>| -> f32 {
+            let s0 = g.vreg_f32(layout::ATTENTION_SCORE_ANGLE_VREG);
+            let s8 = g.vreg_f32(layout::ATTENTION_SCORE_DIST_VREG);
+            let s1 = g.vreg_f32(layout::ATTENTION_SCORE_MIN_PRIO_VREG);
+            let s2 = g.vreg_f32(layout::ATTENTION_SCORE_MAX_PRIO_VREG);
+            let s15 = g.vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG);
+            (s0 * s8) * (s2 - s1) + (s1 + s15)
+        };
+
+        // Non-Link receiver and None cfg leave s0/s8/s1/s2/s15 untouched:
+        let mut raw = guest::Ctx::zeroed();
+        let mut g = guest::GuestCtx::new(&mut raw);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_ANGLE_VREG, a_mid);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_DIST_VREG, d_mid);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_DX_VREG, 0.0);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_DZ_VREG, 12.0);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_MIN_PRIO_VREG, 0.1);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_MAX_PRIO_VREG, 0.6);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG, 0.2);
+        apply_attention_score_weight(&mut g, Some(cfg), false, true);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_SCORE_ANGLE_VREG), a_mid);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_SCORE_DIST_VREG), d_mid);
+
+        apply_attention_score_weight(&mut g, None, true, true);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_SCORE_ANGLE_VREG), a_mid);
+
+        // NativePriorityWeight = 1.0 leaves s1/s2/s15 untouched:
+        apply_attention_score_weight(&mut g, Some(cfg), true, true);
+        assert!((g.vreg_f32(layout::ATTENTION_SCORE_ANGLE_VREG) - mid_score).abs() < 1e-6);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_SCORE_DIST_VREG), 1.0);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_SCORE_MIN_PRIO_VREG), 0.1);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_SCORE_MAX_PRIO_VREG), 0.6);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG), 0.2);
+
+        // Pure Multiply (alpha=0, beta=0) ignores [s1, s2] and s15 for LockOn, and zeros out-of-cone:
+        let pure_cfg = AttentionScoring { native_priority_weight: 0.0, hysteresis_scale: 0.0, ..cfg };
+        g.set_vreg_f32(layout::ATTENTION_SCORE_ANGLE_VREG, a_mid);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_DIST_VREG, d_mid);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_MIN_PRIO_VREG, 0.6);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_MAX_PRIO_VREG, 1.0);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG, 0.25);
+        apply_attention_score_weight(&mut g, Some(pure_cfg), true, true);
+        assert!((eval_native(&g) - mid_score).abs() < 1e-5, "pure score matches Multiply factor");
+
+        // Non-LockOn (e.g. (A) Talk / Ocarina trigger) preserves [s1, s2, s15] even in Pure mode:
+        g.set_vreg_f32(layout::ATTENTION_SCORE_ANGLE_VREG, a_mid);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_DIST_VREG, d_mid);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_MIN_PRIO_VREG, 0.6);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_MAX_PRIO_VREG, 1.0);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG, 0.25);
+        apply_attention_score_weight(&mut g, Some(pure_cfg), true, false);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_SCORE_MIN_PRIO_VREG), 0.6);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG), 0.25);
+
+        // Out-of-cone LockOn (70 > 65) zeros s1/s2/s15 so high-tier actors behind/side cannot steal:
+        g.set_vreg_f32(layout::ATTENTION_SCORE_ANGLE_VREG, native_angle(70.0));
+        g.set_vreg_f32(layout::ATTENTION_SCORE_DIST_VREG, native_dist(4.0));
+        g.set_vreg_f32(layout::ATTENTION_SCORE_DX_VREG, 4.0);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_DZ_VREG, 0.0);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_MIN_PRIO_VREG, 0.7);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_MAX_PRIO_VREG, 1.0);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG, 0.2);
+        apply_attention_score_weight(&mut g, Some(pure_cfg), true, true);
+        assert_eq!(eval_native(&g), 0.0);
+
+        // Balanced hybrid (alpha=0.25, beta=0.35): dead-center lower-tier beats off-center higher-tier,
+        // while same-angle higher-tier wins tie:
+        let bal_cfg = AttentionScoring { native_priority_weight: 0.25, hysteresis_scale: 0.35, ..cfg };
+        let score_cand = |angle_deg: f64, dist_m: f64, s1: f32, s2: f32, s15: f32| -> f32 {
+            let mut r = guest::Ctx::zeroed();
+            let mut ctx = guest::GuestCtx::new(&mut r);
+            ctx.set_vreg_f32(layout::ATTENTION_SCORE_ANGLE_VREG, native_angle(angle_deg));
+            ctx.set_vreg_f32(layout::ATTENTION_SCORE_DIST_VREG, native_dist(dist_m));
+            ctx.set_vreg_f32(layout::ATTENTION_SCORE_DX_VREG, 0.0);
+            ctx.set_vreg_f32(layout::ATTENTION_SCORE_DZ_VREG, dist_m as f32);
+            ctx.set_vreg_f32(layout::ATTENTION_SCORE_MIN_PRIO_VREG, s1);
+            ctx.set_vreg_f32(layout::ATTENTION_SCORE_MAX_PRIO_VREG, s2);
+            ctx.set_vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG, s15);
+            apply_attention_score_weight(&mut ctx, Some(bal_cfg), true, true);
+            eval_native(&ctx)
+        };
+        let center_scarecrow = score_cand(0.0, 7.0, 0.0, 0.5, 0.0);
+        let side_npc = score_cand(30.0, 6.0, 0.5, 1.0, 0.0);
+        assert!(center_scarecrow > side_npc, "center {center_scarecrow} > side {side_npc}");
+        let center_enemy = score_cand(0.0, 7.0, 0.5, 1.0, 0.0);
+        assert!(center_enemy > center_scarecrow, "same-aim enemy {center_enemy} > scarecrow {center_scarecrow}");
+
+        // Boss-safe range ceiling: Bongo Bongo (40m) keeps 40m even with max_distance=22,
+        // while 8m scales to 16m and 15m caps at 22m:
+        g.set_vreg_f32(layout::ATTENTION_RANGE_VREG, 40.0);
+        apply_attention_range(&mut g, Some(cfg), true, true);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_RANGE_VREG), 40.0);
+
+        g.set_vreg_f32(layout::ATTENTION_RANGE_VREG, 8.0);
+        apply_attention_range(&mut g, Some(cfg), true, true);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_RANGE_VREG), 16.0);
+
+        g.set_vreg_f32(layout::ATTENTION_RANGE_VREG, 15.0);
+        apply_attention_range(&mut g, Some(cfg), true, false);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_RANGE_VREG), 15.0, "Keep ignores receiver_owned=false");
+        apply_attention_range(&mut g, Some(cfg), true, true);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_RANGE_VREG), 22.0); // min(15*2, 22)
+
+        // ReceiverOwnedMode::ExpandRange expands up to 1.5x without changing cone:
+        let expand_cfg = AttentionScoring { receiver_owned_mode: ReceiverOwnedMode::ExpandRange, ..cfg };
+        g.set_vreg_f32(layout::ATTENTION_RANGE_VREG, 4.0);
+        apply_attention_range(&mut g, Some(expand_cfg), true, false);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_RANGE_VREG), 6.0);
+        g.set_vreg_f32(layout::ATTENTION_CONE_DEG_VREG, 45.0);
+        apply_attention_cone(&mut g, Some(expand_cfg), true, false);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_CONE_DEG_VREG), 45.0);
+
+        // ReceiverOwnedMode::Full widens actor-owned cone, NEVER shrinking Ganon's 145 deg cone:
+        let full_cfg = AttentionScoring { receiver_owned_mode: ReceiverOwnedMode::Full, ..cfg };
+        g.set_vreg_f32(layout::ATTENTION_CONE_DEG_VREG, 45.0);
+        apply_attention_cone(&mut g, Some(full_cfg), true, false);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_CONE_DEG_VREG), 65.0);
+        g.set_vreg_f32(layout::ATTENTION_CONE_DEG_VREG, 145.0);
+        apply_attention_cone(&mut g, Some(full_cfg), true, false);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_CONE_DEG_VREG), 145.0);
+
+        g.set_vreg_f32(layout::ATTENTION_BROAD_RANGE_SQ_VREG, 225.0);
+        apply_attention_broad_range(&mut g, Some(cfg), true);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_BROAD_RANGE_SQ_VREG), 900.0);
+
+        g.set_vreg_f32(layout::ATTENTION_CONE_DEG_VREG, 40.0);
+        apply_attention_cone(&mut g, Some(cfg), true, false);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_CONE_DEG_VREG), 40.0);
+        apply_attention_cone(&mut g, Some(cfg), true, true);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_CONE_DEG_VREG), 65.0);
+
+        set_attention_scoring(&main, None);
+        assert_eq!(attention_scoring(), None);
+    }
+
+    #[test]
+    fn attention_candidates_reads_live_nodes_in_order() {
+        link();
+        const COMPONENT: u64 = 0x8090_0000;
+        const CLASS: u64 = COMPONENT + 0x200;
+        const NODES: u64 = COMPONENT + 0x1000;
+        fake::map(COMPONENT, 0x4000);
+        locations::set(Location::player_attentionClass, CLASS);
+        fake::write_u64(COMPONENTS + layout::COMPONENTS_ATTENTION.offset(), COMPONENT);
+        fake::write_u64(COMPONENT, CLASS);
+        fake::write_u64(COMPONENT + layout::ATTENTION_ACTOR.offset(), LINK);
+
+        let a1 = COMPONENT + 0x2000;
+        let a2 = COMPONENT + 0x2400;
+        let _ = crate::layout::actors::SERIAL.write(a1, 101);
+        let _ = crate::layout::actors::SERIAL.write(a2, 202);
+
+        // Before Link is seen in play -> empty
+        assert!(attention_candidates().is_empty());
+
+        fake::set_now(1_000);
+        seen(LINK);
+        assert!(attention_candidates().is_empty());
+
+        // Populate two candidates + one duplicate entry of a1
+        let entries = [a1, a2, a1];
+        for (i, &act) in entries.iter().enumerate() {
+            let nd = NODES + 0x100 + 8 * i as u64;
+            let rec = NODES + 0x800 + 0x10 * i as u64;
+            fake::write_u64(NODES + 8 * i as u64, nd);
+            fake::write_u64(nd + layout::NODE_RECORD.offset(), rec);
+            fake::write_u64(rec + layout::CANDIDATE_ACTOR.offset(), act);
+        }
+        fake::write_u64(COMPONENT + layout::ATTENTION_NODES.offset(), NODES);
+        fake::write_u32(COMPONENT + layout::ATTENTION_CANDIDATES.offset(), entries.len() as u32);
+
+        assert_eq!(
+            attention_candidates(),
+            vec![
+                crate::actors::ActorRef { address: a1, serial: 101 },
+                crate::actors::ActorRef { address: a2, serial: 202 },
+            ]
+        );
+    }
+
+    #[test]
+    fn site_pick_promotes_winning_node_to_slot_zero_and_boosts_score() {
+        const COMPONENT: u64 = 0x80a0_0000;
+        const NODES: u64 = COMPONENT + 0x4000;
+        static COUNTS: PickSiteCounts = PickSiteCounts::new();
+        fake::map(COMPONENT, 0x8000);
+        let a0 = COMPONENT + 0x1000;
+        let a1 = COMPONENT + 0x2000;
+        let n0 = NODES + 0x100;
+        let n1 = NODES + 0x108;
+        let r0 = NODES + 0x1000;
+        let r1 = NODES + 0x1010;
+        let _ = crate::layout::actors::SERIAL.write(a0, 10);
+        let _ = crate::layout::actors::SERIAL.write(a1, 11);
+        fake::write_u64(NODES, n0);
+        fake::write_u64(NODES + 8, n1);
+        fake::write_u64(n0 + layout::NODE_RECORD.offset(), r0);
+        fake::write_u64(n1 + layout::NODE_RECORD.offset(), r1);
+        fake::write_u64(r0 + layout::CANDIDATE_ACTOR.offset(), a0);
+        fake::write_u64(r1 + layout::CANDIDATE_ACTOR.offset(), a1);
+        fake::write_u64(COMPONENT + layout::ATTENTION_NODES.offset(), NODES);
+        fake::write_u32(COMPONENT + layout::ATTENTION_CANDIDATES.offset(), 2);
+
+        let t = PickTable {
+            n: 1,
+            pad: 0,
+            e: {
+                let mut arr = [PickEntry::default(); PREFER_MAX];
+                arr[0] = PickEntry { actor: a1, serial: 11, pad: 0 };
+                arr
+            },
+            counts: &COUNTS,
+        };
+        assert_eq!(site_pick(&t, COMPONENT, n0), n1);
+        assert_eq!(mem::read_ptr(NODES, 0), Some(n1), "winning node promoted to slot 0");
+        assert_eq!(mem::read_ptr(NODES, 8), Some(n0), "old slot 0 swapped cleanly to idx 1");
+
+        let mut raw = guest::Ctx::zeroed();
+        let mut g = guest::GuestCtx::new(&mut raw);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_ANGLE_VREG, 0.2);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_DIST_VREG, 0.3);
+        g.set_vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG, 0.0);
+        assert!(!apply_preferred_score_boost(&mut g, Some(0), false));
+        assert_eq!(g.vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG), 0.0);
+        assert!(!apply_preferred_score_boost(&mut g, None, true));
+        assert!(apply_preferred_score_boost(&mut g, Some(0), true));
+        assert_eq!(g.vreg_f32(layout::ATTENTION_SCORE_ANGLE_VREG), 1.0);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_SCORE_DIST_VREG), 1.0);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG), 10_000.0);
     }
 }

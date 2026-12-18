@@ -75,6 +75,16 @@ lock-on; a larva killed while locked on read null from the frame its life read 0
 returns = { type = "PlayerAttention?", doc = "What she attends to now, or null." }
 
 [[function]]
+name = "attentionCandidates"
+since = "0.1"
+permission = "actors.read"
+contexts = ["mod"]
+doc = """The actors currently in Link's attention component candidate list (every actor the game says Link can \
+Z-target right now), in the game's priority order, named through the actor list as `target()` is. Empty when Link \
+is not in play or has no candidates."""
+returns = { type = "list<ActorInfo>", doc = "Link's live Z-targeting candidates in priority order." }
+
+[[function]]
 name = "blockLockOn"
 since = "0.1"
 permission = "state.write"
@@ -153,6 +163,26 @@ contexts = ["mod"]
 doc = """Clears this mod's attention direction (`setAttentionDirection`); other mods' directions stand. The first \
 remaining running mod in load order with a direction wins; if none remain, Link's attention system uses Link's own \
 facing again. Nothing set by this mod: nothing done."""
+
+[[function]]
+name = "setAttentionScoring"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Customizes how Link's attention system weights target angle versus distance when ranking candidates (both Navi's \
+`attention()` and `target()`). Every mod's together: the first running mod in load order wins. The weights stay active \
+until replaced, cleared with `clearAttentionScoring()`, or the mod stops. At most 64 mods set attention scoring at \
+once (`LimitError` past that)."""
+params = [{ name = "options", type = "AttentionScoringOptions", doc = "Angle weight, distance weight, and cone limit." }]
+throws = ["ArgumentError", "LimitError"]
+
+[[function]]
+name = "clearAttentionScoring"
+since = "0.1"
+permission = "state.write"
+contexts = ["mod"]
+doc = """Clears this mod's custom attention scoring (`setAttentionScoring`); other mods' settings stand, or the game's \
+own scoring returns when none remain."""
 
 [[function]]
 name = "magic"

@@ -681,7 +681,7 @@ import player from "longshot/player";
 
 Link: position, velocity, health, rupees, the highest point of his jump, his gait and movement speed, his own actor, what he is Z-targeting (and keeping him from it) and what Navi points out. Since 0.1.
 
-Exports: `state`, `actor`, `target`, `attention`, `blockLockOn`, `preferTarget`, `clearPreferredTarget`, `setAttentionDirection`, `clearAttentionDirection`, `magic`, `refillMagic`, `setFullMagicHighlight`, `set`, `setPosition`, `kill`, `resetAirPeak`, `speeds`, `setSpeedRate`, `clearSpeedRate`, `setAge`, `provideStat`, and `default`.
+Exports: `state`, `actor`, `target`, `attention`, `attentionCandidates`, `blockLockOn`, `preferTarget`, `clearPreferredTarget`, `setAttentionDirection`, `clearAttentionDirection`, `setAttentionScoring`, `clearAttentionScoring`, `magic`, `refillMagic`, `setFullMagicHighlight`, `set`, `setPosition`, `kill`, `resetAirPeak`, `speeds`, `setSpeedRate`, `clearSpeedRate`, `setAge`, `provideStat`, and `default`.
 
 ### state()
 
@@ -750,6 +750,23 @@ What Navi attends to: the actor she flies to when Link comes near something he c
 | Since | 0.1 |
 | Feature | `player.attention` |
 | Returns | [PlayerAttention](#playerattention-record)?: What she attends to now, or null. |
+| Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError` |
+
+### attentionCandidates()
+
+```
+attentionCandidates() -> list<ActorInfo>
+```
+
+The actors currently in Link's attention component candidate list (every actor the game says Link can Z-target right now), in the game's priority order, named through the actor list as `target()` is. Empty when Link is not in play or has no candidates.
+
+| | |
+|---|---|
+| Permission | `actors.read` |
+| Context | `mod` |
+| Since | 0.1 |
+| Feature | `player.attentionCandidates` |
+| Returns | list<[ActorInfo](#actorinfo-record)>: Link's live Z-targeting candidates in priority order. |
 | Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError` |
 
 ### blockLockOn()
@@ -834,6 +851,39 @@ Clears this mod's attention direction (`setAttentionDirection`); other mods' dir
 | Context | `mod` |
 | Since | 0.1 |
 | Feature | `player.clearAttentionDirection` |
+| Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError` |
+
+### setAttentionScoring()
+
+```
+setAttentionScoring(options: AttentionScoringOptions) -> void
+```
+
+Customizes how Link's attention system weights target angle versus distance when ranking candidates (both Navi's `attention()` and `target()`). Every mod's together: the first running mod in load order wins. The weights stay active until replaced, cleared with `clearAttentionScoring()`, or the mod stops. At most 64 mods set attention scoring at once (`LimitError` past that).
+
+| | |
+|---|---|
+| Permission | `state.write` |
+| Context | `mod` |
+| Since | 0.1 |
+| Feature | `player.setAttentionScoring` |
+| `options` | [AttentionScoringOptions](#attentionscoringoptions-record): Angle weight, distance weight, and cone limit. |
+| Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `LimitError` |
+
+### clearAttentionScoring()
+
+```
+clearAttentionScoring() -> void
+```
+
+Clears this mod's custom attention scoring (`setAttentionScoring`); other mods' settings stand, or the game's own scoring returns when none remain.
+
+| | |
+|---|---|
+| Permission | `state.write` |
+| Context | `mod` |
+| Since | 0.1 |
+| Feature | `player.clearAttentionScoring` |
 | Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError` |
 
 ### magic()
@@ -2340,7 +2390,7 @@ import camera from "longshot/camera";
 
 The camera the game draws with: read it each frame, and set a view in its place under the claim `camera` (one mod at a time: a first-person mod and a photo mode cannot both own it). Since 0.1.
 
-Exports: `state`, `override`, `setFovScale`, `follow`, and `default`.
+Exports: `state`, `override`, `setFovScale`, `follow`, `nudge`, `suppressAutoCenter`, `suppressLockOnLook`, `lookDelta`, and `default`.
 
 ### state()
 
@@ -2413,6 +2463,75 @@ Puts the override's eye on an actor in Link's place: from then on it is the acto
 | `actor` | [Actor](#actor-handle): The actor its eye follows. |
 | Returns | `bool`: True when the eye follows it; false when the actor is not listed now (gone, or the actors are not watched). |
 | Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `StaleHandleError` |
+
+### nudge()
+
+```
+nudge(delta: CameraNudge) -> void
+```
+
+Applies a smooth relative rotation (`yaw` and optional `pitch`, in degrees within -30 to 30) to the game's free player camera at its next update, working consistently with both controller and native mouse look while keeping wall collision and cutscenes untouched. Outside free states (Z-targeting, aiming, riding, cutscenes) the nudge is ignored.
+
+| | |
+|---|---|
+| Permission | `camera.write` |
+| Context | `mod` |
+| Since | 0.1 |
+| Feature | `camera.nudge` |
+| `delta` | [CameraNudge](#cameranudge-record): Relative yaw/pitch rotation in degrees. |
+| Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError` |
+
+### suppressAutoCenter()
+
+```
+suppressAutoCenter() -> CameraAutoCenterSuppress
+```
+
+Suppresses the game's built-in movement yaw centering while the handle stands (without changing the player's Controls setting), so a mod can drive its own follow camera cleanly. Released on `release()`, a `using` block's end, or when the mod stops.
+
+| | |
+|---|---|
+| Permission | `camera.write` |
+| Context | `mod` |
+| Since | 0.1 |
+| Feature | `camera.suppressAutoCenter` |
+| Returns | [CameraAutoCenterSuppress](#cameraautocentersuppress-handle): The suppression handle. |
+| Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `LimitError` |
+
+### suppressLockOnLook()
+
+```
+suppressLockOnLook() -> CameraLockOnLookSuppress
+```
+
+Suppresses mouse-look orbiting during Z-targeting / lock-on while the handle stands, keeping the lock-on camera fixed on the target while still capturing mouse movement for `camera.lookDelta()`. Released on `release()`, a `using` block's end, or when the mod stops.
+
+| | |
+|---|---|
+| Permission | `camera.write` |
+| Context | `mod` |
+| Since | 0.1 |
+| Feature | `camera.suppressLockOnLook` |
+| Returns | [CameraLockOnLookSuppress](#cameralockonlooksuppress-handle): The suppression handle. |
+| Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `LimitError` |
+
+### lookDelta()
+
+```
+lookDelta() -> CameraLookDelta
+```
+
+Reads manual mouse motion accumulated since the last frame (outside menus), right-stick look activity, and whether the gameplay camera is in free third-person control.
+
+| | |
+|---|---|
+| Permission | `input.read` |
+| Context | `mod` |
+| Since | 0.1 |
+| Feature | `camera.lookDelta` |
+| Returns | [CameraLookDelta](#cameralookdelta-record): This frame's frozen camera look telemetry. |
+| Result | frozen; the same object for every call within one game frame |
+| Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError` |
 
 ## longshot/rules
 
@@ -7454,6 +7573,42 @@ Ends the block. A second release does nothing.
 | Since | 0.1 |
 | Throws | `ArgumentError`, `ContextError` |
 
+### CameraAutoCenterSuppress (handle)
+
+A handle: an object a call gives the mod, live until `release()` (also its `[Symbol.dispose]`, so `using` works) or the mod's stop. A released handle's other members throw `StaleHandleError`. Suppresses the game's native movement auto-centering (`camera.suppressAutoCenter`) while held. Released (its `release()`, a `using` block's end, or when the mod stops), the game's setting applies again. Since 0.1.
+
+#### CameraAutoCenterSuppress.release()
+
+```
+release() -> void
+```
+
+Ends the suppression. A second release does nothing.
+
+| | |
+|---|---|
+| Permission | `none` |
+| Since | 0.1 |
+| Throws | `ArgumentError`, `ContextError` |
+
+### CameraLockOnLookSuppress (handle)
+
+A handle: an object a call gives the mod, live until `release()` (also its `[Symbol.dispose]`, so `using` works) or the mod's stop. A released handle's other members throw `StaleHandleError`. Suppresses mouse-look camera orbiting during Z-targeting / lock-on (`camera.suppressLockOnLook`) while held. Released (its `release()`, a `using` block's end, or when the mod stops), lock-on camera mouse look resumes. Since 0.1.
+
+#### CameraLockOnLookSuppress.release()
+
+```
+release() -> void
+```
+
+Ends the lock-on look suppression. A second release does nothing.
+
+| | |
+|---|---|
+| Permission | `none` |
+| Since | 0.1 |
+| Throws | `ArgumentError`, `ContextError` |
+
 ### Duck (handle)
 
 A handle: an object a call gives the mod, live until `release()` (also its `[Symbol.dispose]`, so `using` works) or the mod's stop. A released handle's other members throw `StaleHandleError`. The game's music held down (`audio.duck`): a mod's resource. Released (its `release()`, a `using` block's end, the mod's stop), the music comes back over its `release`. Since 0.1.
@@ -8719,6 +8874,19 @@ An options record: every field may be left out. The options of `player.setSpeedR
 |---|---|---|---|
 | `gait` | [Gait](#gait-enum) | The gait the rate is for: it applies while `state().gait` is that one, on top of a rate on every path. Left out, the rate on every path (walk, run, sprint and swim). |  |
 
+### AttentionScoringOptions (record)
+
+An options record: every field may be left out. The options of `player.setAttentionScoring`: each may be left out (its game-like default). Never null: leave a field out instead. A field this version does not have is an ArgumentError. Since 0.1.
+
+| Field | Type | Meaning | Feature |
+|---|---|---|---|
+| `angleWeight` | `number` | Exponent on normalized angle alignment `0.5 * (1 + cos(theta))`, 0 to 32 (0 ignores angle, higher strongly favors center aim); left out, 1. |  |
+| `distanceWeight` | `number` | Exponent on native distance decay `distFactor`, 0 to 8 (0 ignores distance, 1 keeps native falloff, higher strongly favors close targets); left out, 1. |  |
+| `maxAngle` | [Degrees](#degrees-unit) | Maximum half-angle of the targeting cone in degrees, 5 to 180 (overrides native cone and sets out-of-cone score to 0); left out, 180. |  |
+| `lineWeight` | `number` | Exponential decay per metre of perpendicular distance from the forward center aim ray (`2^(-lineWeight * d_ray)`), 0 to 4; left out, 0. |  |
+| `rangeScale` | `number` | Multiplier on native detection radius, 0.25 to 4.0 (allows locking onto more distant targets); left out, 1. |  |
+| `maxDistance` | [Metres](#metres-unit) | Hard maximum distance ceiling in metres, 0 to 60 (0 leaves native scaled distance ceiling untouched); left out, 0. |  |
+
 ### PlayerChanges (record)
 
 An options record: every field may be left out. What `player.set` changes: each field given is written, each left out is not. Never null: leave a field out instead. A field this version does not have is an ArgumentError. Since 0.1.
@@ -9592,6 +9760,28 @@ An options record: every field may be left out. The options of `camera.override`
 | `lens` | [CameraLens](#cameralens-record) | Magnifies the picture about a point of it and moves that point to the middle: an off-centre lens, for tiled photos larger than the screen (`CameraLens.tile`). Culling keeps the game's whole view, so nothing at a tile's edges is missing. Left out, none. Feature `camera.override.lens`. |  |
 | `collide` | `bool` | True: the eye is kept out of the walls between it and its pivot (Link at the offset's height with `attach: "player"`, else the target with `look: "target"`; another rig is an ArgumentError), 0.2 m in front of what a ray from the pivot hits, as `world.ray` casts it. The ray is cast each frame and its answer used from the next, so a wall is felt a frame or two after the eye reaches it. Left out, false. Feature `camera.override.collide`: absent while `world.ray` is (Preview: no run has shown the game's answers yet). |  |
 
+### CameraLookDelta (record)
+
+A record. Manual look activity and free-camera status for this frame (`camera.lookDelta`). Frozen, the same object for every call within one game frame. Since 0.1.
+
+| Field | Type | Meaning | Feature |
+|---|---|---|---|
+| `frame` | `int` | The game frame it was sampled in (`Frame.frame`). |  |
+| `mouseDx` | `int` | Horizontal mouse counts accumulated since the last frame (outside menus). |  |
+| `mouseDy` | `int` | Vertical mouse counts accumulated since the last frame. |  |
+| `stickActive` | `bool` | True while the player's right stick is steering the camera. |  |
+| `freeCamera` | `bool` | True while the gameplay camera is in free third-person follow/manual control. |  |
+| `lastManualMs` | `int` | Milliseconds elapsed since the last manual mouse or right-stick camera movement. |  |
+
+### CameraNudge (record)
+
+An options record: every field may be left out. Relative rotation applied to the free player camera (`camera.nudge`). Since 0.1.
+
+| Field | Type | Meaning | Feature |
+|---|---|---|---|
+| `yaw` | [Degrees](#degrees-unit) | Horizontal yaw delta in degrees (-30 to 30; positive turns view toward +x from +z, negative turns right); left out, 0. |  |
+| `pitch` | [Degrees](#degrees-unit) | Vertical pitch delta in degrees (-30 to 30; positive tilts down); left out, 0. |  |
+
 ### CameraAngles (record)
 
 A record. Which way a camera override looks, as its yaw, pitch and roll (`CameraOverride.angles`). Frozen. Since 0.1.
@@ -10427,6 +10617,8 @@ A field's feature is the path of the function returning its record, then the fie
 | `benchmark.stop` | function |
 | `camera` | namespace |
 | `camera.follow` | function |
+| `camera.lookDelta` | function |
+| `camera.nudge` | function |
 | `camera.override` | function |
 | `camera.override.collide` | option |
 | `camera.override.drivePlayerFacing` | option |
@@ -10436,6 +10628,8 @@ A field's feature is the path of the function returning its record, then the fie
 | `camera.setFovScale` | function |
 | `camera.state` | function |
 | `camera.state.fov` | field |
+| `camera.suppressAutoCenter` | function |
+| `camera.suppressLockOnLook` | function |
 | `content` | namespace |
 | `content.actor` | function |
 | `content.alias` | function |
@@ -10647,8 +10841,10 @@ A field's feature is the path of the function returning its record, then the fie
 | `player` | namespace |
 | `player.actor` | function |
 | `player.attention` | function |
+| `player.attentionCandidates` | function |
 | `player.blockLockOn` | function |
 | `player.clearAttentionDirection` | function |
+| `player.clearAttentionScoring` | function |
 | `player.clearPreferredTarget` | function |
 | `player.clearSpeedRate` | function |
 | `player.kill` | function |
@@ -10660,6 +10856,7 @@ A field's feature is the path of the function returning its record, then the fie
 | `player.set` | function |
 | `player.setAge` | function |
 | `player.setAttentionDirection` | function |
+| `player.setAttentionScoring` | function |
 | `player.setFullMagicHighlight` | function |
 | `player.setPosition` | function |
 | `player.setSpeedRate` | function |

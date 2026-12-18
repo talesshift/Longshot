@@ -373,6 +373,16 @@ impl Services {
         }))
     }
 
+    /// Link's live Z-targeting candidate actors (`player.attentionCandidates`), in priority order.
+    pub(crate) fn player_attention_candidates(&self, cx: &mut CallCx<'_>) -> ApiResult<Vec<ActorInfo>> {
+        let main = cx.main()?;
+        Ok(game_core::player::attention_candidates()
+            .into_iter()
+            .filter_map(|r| game_core::actors::by_address(main, r.address, r.serial))
+            .map(|a| self.actor_info(main, &a))
+            .collect())
+    }
+
     fn lift_event(&self, main: &MainThread, a: &Actor) -> ActorLiftEvent {
         let lifter =
             a.lifter.and_then(|r| game_core::actors::by_address(main, r.address, r.serial)).map(|t| handle_of(&t));

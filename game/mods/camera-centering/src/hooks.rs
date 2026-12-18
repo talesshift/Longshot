@@ -37,7 +37,7 @@ pub fn follow_yaw(g: &mut GuestCtx<'_>, disabled: bool) -> i32 {
 
 /// `camera.followYaw`'s engine callback, installed at start (an outcome site).
 pub fn on_camera_follow_yaw(cx: &mut SiteCx<'_, '_>) -> i32 {
-    follow_yaw(cx.guest(), DISABLED.load(Ordering::Relaxed))
+    follow_yaw(cx.guest(), DISABLED.load(Ordering::Relaxed) || game_core::camera::mod_suppress_auto_center())
 }
 
 #[cfg(test)]

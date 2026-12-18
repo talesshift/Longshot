@@ -274,6 +274,14 @@ declare module "longshot/testing" {
     readonly view: null | { readonly position: Vec3; readonly target: Vec3; readonly fov: number | null;
       readonly overridden: boolean; readonly near?: number | null; readonly drivesPlayerFacing?: boolean;
       readonly roll: number; readonly lens: null | { readonly zoom: number; readonly x: number; readonly y: number } };
+    /** Nudges applied via `camera.nudge`, in order. */
+    readonly nudges: readonly { readonly yaw: number; readonly pitch: number }[];
+    /** Whether `camera.suppressAutoCenter()` is currently active. */
+    readonly autoCenterSuppressed: boolean;
+    /** Whether `camera.suppressLockOnLook()` is currently active. */
+    readonly lockOnLookSuppressed: boolean;
+    /** Sets fake `camera.lookDelta()` telemetry fields for the next frames. */
+    setLookDelta(delta: { mouseDx?: number; mouseDy?: number; stickActive?: boolean; freeCamera?: boolean; lastManualMs?: number }): FakeGame;
   }
 
   /** The game's memory (longshot/memory: the unsafe tier): parts a test maps, shared by the game's mods. */
@@ -1036,6 +1044,8 @@ declare module "longshot/testing" {
     /** Link's active horizontal attention direction in degrees (0 toward +z, 90 toward +x) from
      *  `player.setAttentionDirection`, or null when no mod sets one. */
     readonly attentionDirection: number | null;
+    /** Link's active attention scoring weights from `player.setAttentionScoring`, or null when none set. */
+    readonly attentionScoring: { angleWeight: number; distanceWeight: number; maxAngle: number; lineWeight: number; rangeScale: number; maxDistance: number } | null;
     /** What a placement drops when the game sets it up: the reward for its location (map/id, or the id), else `item`. */
     dropFor(location: string, item: string): string;
     /** The rewards the game applies now, by placement id. */

@@ -843,6 +843,106 @@ pub fn lensed(row: [f32; 4], axis: usize, lens: [f32; 3]) -> [f32; 4] {
     r
 }
 
+/// Whether the follow camera's native movement centering is suppressed by a mod (`camera.suppressAutoCenter`).
+#[cfg(not(any(test, feature = "fake")))]
+static MOD_SUPPRESS_AUTO_CENTER: AtomicBool = AtomicBool::new(false);
+
+#[cfg(any(test, feature = "fake"))]
+std::thread_local! {
+    static MOD_SUPPRESS_AUTO_CENTER: AtomicBool = const { AtomicBool::new(false) };
+}
+
+fn with_mod_suppress_auto_center<R>(f: impl FnOnce(&AtomicBool) -> R) -> R {
+    #[cfg(not(any(test, feature = "fake")))]
+    {
+        f(&MOD_SUPPRESS_AUTO_CENTER)
+    }
+    #[cfg(any(test, feature = "fake"))]
+    {
+        MOD_SUPPRESS_AUTO_CENTER.with(f)
+    }
+}
+
+/// Sets whether a mod suppresses the follow camera's native movement centering (`camera.followYaw`).
+pub fn set_mod_suppress_auto_center(_main: &game_sites::MainThread, on: bool) {
+    with_mod_suppress_auto_center(|b| b.store(on, Ordering::Relaxed));
+}
+
+/// Whether any running mod currently suppresses the follow camera's native movement centering. Lock-free, any thread.
+#[must_use]
+pub fn mod_suppress_auto_center() -> bool {
+    with_mod_suppress_auto_center(|b| b.load(Ordering::Relaxed))
+}
+
+/// Whether lock-on camera orbiting via mouse look is suppressed by a mod (`camera.suppressLockOnLook`).
+#[cfg(not(any(test, feature = "fake")))]
+static MOD_SUPPRESS_LOCK_ON_LOOK: AtomicBool = AtomicBool::new(false);
+
+#[cfg(any(test, feature = "fake"))]
+std::thread_local! {
+    static MOD_SUPPRESS_LOCK_ON_LOOK: AtomicBool = const { AtomicBool::new(false) };
+}
+
+fn with_mod_suppress_lock_on_look<R>(f: impl FnOnce(&AtomicBool) -> R) -> R {
+    #[cfg(not(any(test, feature = "fake")))]
+    {
+        f(&MOD_SUPPRESS_LOCK_ON_LOOK)
+    }
+    #[cfg(any(test, feature = "fake"))]
+    {
+        MOD_SUPPRESS_LOCK_ON_LOOK.with(f)
+    }
+}
+
+/// Sets whether a mod suppresses mouse-look camera orbit during Z-targeting / lock-on.
+pub fn set_mod_suppress_lock_on_look(_main: &game_sites::MainThread, on: bool) {
+    with_mod_suppress_lock_on_look(|b| b.store(on, Ordering::Relaxed));
+}
+
+/// Whether any running mod currently suppresses mouse-look camera orbit during lock-on. Lock-free, any thread.
+#[must_use]
+pub fn mod_suppress_lock_on_look() -> bool {
+    with_mod_suppress_lock_on_look(|b| b.load(Ordering::Relaxed))
+}
+
+/// Queues a smooth camera yaw/pitch nudge (degrees, clamped to `[-30, 30]` per frame) for the next player camera update.
+pub fn queue_nudge(_main: &game_sites::MainThread, dyaw: f32, dpitch: f32) {
+    mouse::queue_nudge(dyaw, dpitch);
+}
+
+/// Samples accumulated mouse motion and current free-camera / stick state, resetting mouse deltas atomically.
+#[must_use]
+pub fn sample_look_delta() -> mouse::LookDelta {
+    mouse::sample_look_delta()
+}
+
+/// Resets fake-game camera extension state (auto-center suppression, queued nudges, and look telemetry).
+#[cfg(feature = "fake")]
+pub fn fake_reset_extensions() {
+    with_mod_suppress_auto_center(|b| b.store(false, Ordering::Relaxed));
+    with_mod_suppress_lock_on_look(|b| b.store(false, Ordering::Relaxed));
+    mouse::fake_reset_extensions();
+}
+
+/// Pops queued `(yaw, pitch)` nudge deltas in the fake game harness.
+#[cfg(feature = "fake")]
+#[must_use]
+pub fn fake_take_nudge() -> (f32, f32) {
+    mouse::take_nudge()
+}
+
+/// Sets fake-game look telemetry fields in the fake game harness.
+#[cfg(feature = "fake")]
+pub fn fake_set_look_delta(
+    mouse_dx: Option<i32>,
+    mouse_dy: Option<i32>,
+    stick_active: Option<bool>,
+    free_camera: Option<bool>,
+    last_manual_ms: Option<i64>,
+) {
+    mouse::fake_set_look_delta(mouse_dx, mouse_dy, stick_active, free_camera, last_manual_ms);
+}
+
 /// Whether anything is watched or set (`game_camera_active`): the hooks' first look, one load.
 #[must_use]
 pub fn active() -> bool {

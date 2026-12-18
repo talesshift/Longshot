@@ -144,6 +144,10 @@ pub(super) struct Nodes {
     turn_applied: u64,
     /// The lock-on node and its mode last seen (for the log).
     lock_on: Option<(u64, i32)>,
+    /// Any other player-camera node (`aim`, `turn`, `lock_aim`, `lock_on`) ran then (even with native mouse off).
+    pub(super) other_node_ns: Option<i64>,
+    /// Z-targeting node (`camera.lockOn`) ran then (even with native mouse off).
+    pub(super) lock_on_ns: Option<i64>,
 }
 
 impl Nodes {
@@ -164,7 +168,15 @@ impl Nodes {
             latch: Latch::new(),
             turn_applied: 0,
             lock_on: None,
+            other_node_ns: None,
+            lock_on_ns: None,
         }
+    }
+
+    /// Whether Z-targeting or another non-follow player-camera node ran within [`YIELD_NS`].
+    pub(super) fn other_recent(&self, now: i64) -> bool {
+        self.other_node_ns.is_some_and(|t| now.saturating_sub(t) < YIELD_NS)
+            || self.lock_on_ns.is_some_and(|t| now.saturating_sub(t) < YIELD_NS)
     }
 }
 
@@ -260,6 +272,9 @@ pub(super) fn view_pitch(shared: u64) -> Option<f32> {
 impl MouseLook {
     /// `camera.aim`: the aiming node at `node`, on the game's thread, once a frame while the game aims.
     pub(super) fn aim(&mut self, h: &mut impl Host, node: u64) {
+        if node != 0 {
+            self.nodes.other_node_ns = Some(h.now());
+        }
         if node == 0 || !natives(h) || !h.nodes_free() {
             return;
         }
@@ -312,6 +327,7 @@ impl MouseLook {
         if dx == 0 && dy == 0 {
             return;
         }
+        super::record_mouse_motion(dx, dy, now);
         if layout::SHARED_FLAGS.read(shared).is_some_and(|f| f & layout::SHARED_NO_INPUT != 0) {
             return; // (the game takes no turn now: the motion is dropped, as the stick's is)
         }
@@ -393,6 +409,7 @@ impl MouseLook {
     /// when it does not (L, R, the item wheel): the latch is emptied and nothing is taken.
     fn turn_node_ran(&mut self, h: &mut impl Host) -> bool {
         let now = h.now();
+        self.nodes.other_node_ns = Some(now);
         self.nodes.turn_ns = Some(now);
         h.turn_ran();
         if !h.nodes_free() {
@@ -400,6 +417,9 @@ impl MouseLook {
             return false;
         }
         let (dx, dy) = h.take().unwrap_or((0, 0));
+        if dx != 0 || dy != 0 {
+            super::record_mouse_motion(dx, dy, now);
+        }
         self.nodes.latch.add(now, TURN_KEEP_NS, dx, dy);
         true
     }
@@ -431,6 +451,9 @@ impl MouseLook {
 
     /// `camera.lockOnAim`: the locked-on aim's node at `node`, before it turns its offsets by the stick.
     pub(super) fn lock_aim(&mut self, h: &mut impl Host, node: u64) {
+        if node != 0 {
+            self.nodes.other_node_ns = Some(h.now());
+        }
         if node == 0 || !natives(h) {
             return;
         }
@@ -484,6 +507,19 @@ impl MouseLook {
     /// `camera.lockOn`: Z-targeting's node at `node` runs; which node and in which mode is said in the log with
     /// `HOS_MOUSE_DEBUG`, at each change (what an in-game check of these cameras needs to know).
     pub(super) fn lock_on_seen(&mut self, h: &mut impl Host, node: u64) {
+        if node != 0 {
+            let now = h.now();
+            self.nodes.lock_on_ns = Some(now);
+            self.nodes.other_node_ns = Some(now);
+            if super::super::mod_suppress_lock_on_look()
+                && natives(h)
+                && h.nodes_free()
+                && let Some((dx, dy)) = h.take()
+                && (dx != 0 || dy != 0)
+            {
+                super::record_mouse_motion(dx, dy, now);
+            }
+        }
         if node == 0 || !natives(h) {
             return;
         }
@@ -508,7 +544,21 @@ impl MouseLook {
     /// `camera.lockOnYaw` (`axis` 0, the yaw's offset) and `camera.lockOnPitch` (1, the pitch) of f_8072da10: the
     /// degrees the mouse turned the node's angle by, for the site to add to the turn of this frame; 0 with nothing done.
     pub(super) fn lock_on(&mut self, h: &mut impl Host, node: u64, mode: u32, axis: usize) -> f32 {
+        if node != 0 {
+            let now = h.now();
+            self.nodes.lock_on_ns = Some(now);
+            self.nodes.other_node_ns = Some(now);
+        }
         if node == 0 || !natives(h) || mode != layout::LOCK_ON_PLAYERS {
+            return 0.0;
+        }
+        if super::super::mod_suppress_lock_on_look() {
+            if h.nodes_free()
+                && let Some((dx, dy)) = h.take()
+                && (dx != 0 || dy != 0)
+            {
+                super::record_mouse_motion(dx, dy, h.now());
+            }
             return 0.0;
         }
         let field = if axis == 0 { layout::LOCK_ON_YAW } else { layout::LOCK_ON_PITCH };

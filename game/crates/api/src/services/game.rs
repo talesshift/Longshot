@@ -934,6 +934,10 @@ impl PlayerApi for Services {
         self.player_attention(cx)
     }
 
+    fn attention_candidates(&self, cx: &mut CallCx<'_>) -> ApiResult<Vec<ActorInfo>> {
+        self.player_attention_candidates(cx)
+    }
+
     fn prefer_target(&self, cx: &mut CallCx<'_>, actor: Handle) -> ApiResult<bool> {
         self.player_prefer_target(cx, Some(actor))
     }
@@ -948,6 +952,14 @@ impl PlayerApi for Services {
 
     fn clear_attention_direction(&self, cx: &mut CallCx<'_>) -> ApiResult<()> {
         self.player_set_attention_direction(cx, None)
+    }
+
+    fn set_attention_scoring(&self, cx: &mut CallCx<'_>, options: &crate::bindings::AttentionScoringOptions) -> ApiResult<()> {
+        self.player_set_attention_scoring(cx, Some(options))
+    }
+
+    fn clear_attention_scoring(&self, cx: &mut CallCx<'_>) -> ApiResult<()> {
+        self.player_set_attention_scoring(cx, None)
     }
 
     fn block_lock_on(&self, cx: &mut CallCx<'_>) -> ApiResult<Handle> {

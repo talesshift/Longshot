@@ -302,6 +302,14 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         "player.setAttentionDirection" | "player.clearAttentionDirection" => {
             &["player.attentionBasis", "player.attentionBasisOther", "player.attentionScore"]
         }
+        "player.setAttentionScoring" | "player.clearAttentionScoring" => &[
+            "player.attentionScoreWeight",
+            "player.attentionRange",
+            "player.attentionRangeOther",
+            "player.attentionBroadRange",
+            "player.attentionCone",
+            "player.attentionConeOther",
+        ],
         "actors.play" | "actors.expression" | "actors.setAnimVar" | "actors.stopAnimation" => &["actors.animate"],
         "actors.setAnimRate" | "actors.clearAnimRate" => &["actors.animAdvance"],
         "actors.setAnimationRules" | "actors.clearAnimationRules" | "actors.animated" => &["actors.animPlay"],
@@ -313,7 +321,9 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         "items.checked" | "items.grant" | "items.pending" | "items.remove" => &["items.pouchAdd"],
         "items.granted" => &["items.pouchAdded"],
         "camera.override.near" | "camera.setFovScale" => &["camera.lens"],
-        "camera.override.drivePlayerFacing" => &["camera.update"],
+        "camera.override.drivePlayerFacing" | "camera.nudge" | "camera.lookDelta" => &["camera.update"],
+        "camera.suppressAutoCenter" => &["camera.followYaw"],
+        "camera.suppressLockOnLook" => &["camera.lockOn", "camera.lockOnYaw"],
         "camera.override.roll" => &["camera.view"],
         "camera.override.lens" => &["camera.lens", "jitter.viewRows", "jitter.viewRowX", "jitter.viewRowY"],
         "camera.override.collide" => &["physics.stepped", "physics.steppedOther"],
@@ -419,6 +429,12 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "player.target" => player_has(game_core::player::field::TARGET) && actors_have(Actors::LIST),
         // (Navi's owner and class named in this build; the actor named through the list)
         "player.attention" => player_has(game_core::player::field::ATTENTION) && actors_have(Actors::LIST),
+        // (Link's attention component's class named in this build; the actor named through the list)
+        "player.attentionCandidates" => {
+            player_has(game_core::player::field::PRESENT)
+                && game_core::player::attention_candidates_available()
+                && actors_have(Actors::LIST)
+        }
         // (the attention component's class and the game's clear of its candidates named in this build)
         "player.blockLockOn" => {
             player_has(game_core::player::field::PRESENT) && game_core::player::block_lock_on_available()
@@ -429,6 +445,9 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         }
         "player.setAttentionDirection" | "player.clearAttentionDirection" => {
             game_core::player::attention_direction_available()
+        }
+        "player.setAttentionScoring" | "player.clearAttentionScoring" => {
+            game_core::player::attention_scoring_available()
         }
         "player.resetAirPeak" => player_has(game_core::player::field::PRESENT | game_core::player::field::AIR_PEAK),
         "player.set" => {
@@ -529,7 +548,8 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "actors.guarded" => actors_have(Actors::LIFE),
         "actors.spawn" | "actors.remove" => game_core::spawn::features().spawn && actors_have(Actors::LIST),
         "actors.despawn" => game_core::spawn::features().despawn && actors_have(Actors::LIST),
-        "camera" | "camera.state" | "camera.state.fov" | "camera.override" => state_has(st::MODE),
+        "camera" | "camera.state" | "camera.state.fov" | "camera.override" | "camera.nudge"
+        | "camera.suppressAutoCenter" | "camera.suppressLockOnLook" | "camera.lookDelta" => state_has(st::MODE),
         // (the core's lens: through camera.lens, above)
         "camera.setFovScale" => state_has(st::MODE),
         // (a rig's options: each through its site, above)
@@ -721,6 +741,28 @@ mod tests {
             sites_of("player.clearAttentionDirection"),
             ["player.attentionBasis", "player.attentionBasisOther", "player.attentionScore"]
         );
+        assert_eq!(
+            sites_of("player.setAttentionScoring"),
+            [
+                "player.attentionScoreWeight",
+                "player.attentionRange",
+                "player.attentionRangeOther",
+                "player.attentionBroadRange",
+                "player.attentionCone",
+                "player.attentionConeOther",
+            ]
+        );
+        assert_eq!(
+            sites_of("player.clearAttentionScoring"),
+            [
+                "player.attentionScoreWeight",
+                "player.attentionRange",
+                "player.attentionRangeOther",
+                "player.attentionBroadRange",
+                "player.attentionCone",
+                "player.attentionConeOther",
+            ]
+        );
         assert!(sites_of("actors.spawn").is_empty() && sites_of("log.info").is_empty());
         // (a blocked hit is told from the game's guard function alone, not the actors' update)
         assert_eq!(sites_of("actors.guarded"), ["actors.guard"]);
@@ -735,6 +777,7 @@ mod tests {
             "player.setSpeedRate",
             "player.preferTarget",
             "player.setAttentionDirection",
+            "player.setAttentionScoring",
         ] {
             assert!(!named(name, FeatureKind::Function, false, Drawn::default()), "{name}");
         }

@@ -302,6 +302,12 @@ player.lockOnPick	core
 player.attentionBasis	core
 player.attentionBasisOther	core
 player.attentionScore	core
+player.attentionScoreWeight	core
+player.attentionRange	core
+player.attentionRangeOther	core
+player.attentionBroadRange	core
+player.attentionCone	core
+player.attentionConeOther	core
 rewards.drop	core
 rewards.dropOther	core
 rewards.content	core

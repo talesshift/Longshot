@@ -565,4 +565,84 @@ fn the_maths_match_the_c() {
     assert!(apply(0.0, f32::NAN, 0.0, 0.0, -85.0, 89.0).1.is_nan());
 }
 
+#[test]
+fn mod_nudge_and_look_telemetry_work_with_native_mouse_on_and_off() {
+    let mut t = T::new();
+    fake_reset_extensions();
+    t.h.clock_ns = 2_000_000_000;
+    host_sys::fake::set_now(t.h.clock_ns);
+
+    // 1. Native mouse ON: nudge adds counter-clockwise yaw (+12) and pitch (-3 clamped), preserving MouseLook target.
+    t.seed_at(5.0, 10.0);
+    queue_nudge(12.0, -3.0);
+    t.frame(0, 0);
+    assert!(near(yaw(), 22.0), "10 + 12 = 22, got {}", yaw());
+    assert!(near(pitch(), 2.0), "5 - 3 = 2, got {}", pitch());
+    assert!(sample_look_delta().free_camera);
+
+    // 2. Native mouse ON with mouse motion updates telemetry and clears dx/dy after sample.
+    t.frame(40, -10);
+    let d = sample_look_delta();
+    assert_eq!((d.mouse_dx, d.mouse_dy), (40, -10));
+    assert_eq!(sample_look_delta().mouse_dx, 0);
+
+    // 3. Native mouse OFF (controller mode): nudge still applies in state 3 when free.
+    t.h.native = false;
+    putf(CAM + 0x1a4, 15.0);
+    putf(CAM + 0x18c, 0.0);
+    queue_nudge(-5.0, 2.0);
+    t.frame(0, 0);
+    assert!(near(yaw(), 10.0), "15 - 5 = 10, got {}", yaw());
+    assert!(near(pitch(), 2.0), "0 + 2 = 2, got {}", pitch());
+    assert!(sample_look_delta().free_camera);
+
+    // 4. Nudge is ignored while not in free state (e.g. Z-targeting / aim state 0).
+    state(CAM, 0);
+    queue_nudge(10.0, 10.0);
+    t.frame(0, 0);
+    assert!(near(yaw(), 10.0), "non-free state ignored nudge");
+    assert!(!sample_look_delta().free_camera);
+}
+
+#[test]
+fn mod_suppress_lock_on_look_blocks_rotation_and_keeps_mouse_telemetry() {
+    let mut t = T::new();
+    fake_reset_extensions();
+    t.h.clock_ns = 3_000_000_000;
+    host_sys::fake::set_now(t.h.clock_ns);
+
+    let node: u64 = 0x9004_0000;
+    fake::map(node, 0x300);
+    fake::write_u64(node, layout::nodes::LOCK_ON_VTABLE);
+    fake::write(node + layout::nodes::LOCK_ON_MODE.offset(), &layout::nodes::LOCK_ON_PLAYERS.to_le_bytes());
+    putf(node + layout::nodes::LOCK_ON_YAW.offset(), 0.0);
+    putf(node + layout::nodes::LOCK_ON_PITCH.offset(), 5.0);
+
+    // Without suppression: mouse rotates the lock-on node.
+    t.look.lock_on_seen(&mut t.h, node);
+    t.h.move_x = 30;
+    t.h.move_y = 0;
+    let turned = t.look.lock_on(&mut t.h, node, layout::nodes::LOCK_ON_PLAYERS, 0);
+    assert!(turned.abs() > 0.1, "expected lock_on turn when unsuppressed");
+    let after_free = f32::from_le_bytes(fake::read(node + layout::nodes::LOCK_ON_YAW.offset(), 4).try_into().unwrap());
+    assert!(after_free.abs() > 0.1);
+
+    // With suppression: lock-on node stays frozen while mouse_dx is captured for target switching!
+    crate::camera::set_mod_suppress_lock_on_look(&game_sites::MainThread::for_tests(), true);
+    let _ = sample_look_delta();
+    t.h.clock_ns += FRAME_NS;
+    t.h.move_x = -65;
+    t.h.move_y = 0;
+    t.look.lock_on_seen(&mut t.h, node);
+    let blocked = t.look.lock_on(&mut t.h, node, layout::nodes::LOCK_ON_PLAYERS, 0);
+    assert_eq!(blocked, 0.0);
+    let after_suppressed =
+        f32::from_le_bytes(fake::read(node + layout::nodes::LOCK_ON_YAW.offset(), 4).try_into().unwrap());
+    assert_eq!(after_suppressed, after_free, "lock-on yaw must stay frozen while suppressed");
+    let delta = sample_look_delta();
+    assert_eq!(delta.mouse_dx, -65, "mouse flick telemetry must still be recorded");
+    crate::camera::set_mod_suppress_lock_on_look(&game_sites::MainThread::for_tests(), false);
+    fake_reset_extensions();
+}
+
 mod nodes;

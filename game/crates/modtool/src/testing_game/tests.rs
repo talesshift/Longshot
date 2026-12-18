@@ -1276,6 +1276,184 @@ export default {
     passes(&s, "main");
 }
 
+/// `player.setAttentionScoring` / `clearAttentionScoring` through the script API: validates ranges, updates in place,
+/// follows load order across mods, and clears on clear or stop.
+#[test]
+fn attention_scoring_follows_load_order_validation_and_stop_cleanup() {
+    let s = Scratch::new("attention-scoring");
+    let manifest = |id: &str| {
+        crate::testing::toml_of(&format!(
+            r#"{{ "id": "{id}", "name": "Score", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "multiplayer": "all", "permissions": ["state.read", "state.write"],
+  "settings": [{{ "id": "on", "type": "toggle", "label": "On", "default": true }}] }}"#
+        ))
+    };
+    s.write("main/mod.toml", manifest("local/main"));
+    s.write(
+        "main/src/main.js",
+        r#"import player from "longshot/player";
+import settings, { changed } from "longshot/settings";
+function apply() {
+  if (settings.get("on")) player.setAttentionScoring({ angleWeight: 4.0, distanceWeight: 0.35, maxAngle: 65 });
+  else player.clearAttentionScoring();
+}
+changed.on(apply);
+apply();
+"#,
+    );
+    s.write("second/mod.toml", manifest("local/second"));
+    s.write(
+        "second/src/main.js",
+        r#"import player from "longshot/player";
+player.setAttentionScoring({ angleWeight: 2.0, distanceWeight: 0.5, maxAngle: 90 });
+"#,
+    );
+    s.write(
+        "main/test/t.test.js",
+        r#"import { has, ArgumentError } from "longshot";
+import player from "longshot/player";
+export default {
+  "sets, updates, validates, and respects load order and stop cleanup": async (game, assert) => {
+    assert.equal(has("player.setAttentionScoring"), true);
+    assert.equal(has("player.clearAttentionScoring"), true);
+    const second = game.addMod("../second");
+    await game.frames(1);
+    assert.ok(Math.abs(game.attentionScoring.angleWeight - 2.0) < 1e-4, "second precedes main in load order");
+
+    second.stop();
+    await game.frames(1);
+    assert.ok(Math.abs(game.attentionScoring.angleWeight - 4.0) < 1e-4, "falls back to main");
+    assert.ok(Math.abs(game.attentionScoring.distanceWeight - 0.35) < 1e-4, "falls back to main distanceWeight");
+    assert.ok(Math.abs(game.attentionScoring.maxAngle - 65) < 1e-4, "falls back to main maxAngle");
+
+    game.setSetting("on", false);
+    await game.frames(1);
+    assert.equal(game.attentionScoring, null, "main cleared: unset");
+
+    assert.throws(() => player.setAttentionScoring({ angleWeight: -1 }), ArgumentError);
+    assert.throws(() => player.setAttentionScoring({ distanceWeight: 99 }), ArgumentError);
+    assert.throws(() => player.setAttentionScoring({ maxAngle: 1 }), ArgumentError);
+
+    player.setAttentionScoring({ angleWeight: 6.0, distanceWeight: 0.25, maxAngle: 45 });
+    await game.frames(1);
+    assert.ok(Math.abs(game.attentionScoring.angleWeight - 6.0) < 1e-4, "test mod sets 6.0");
+
+    player.clearAttentionScoring();
+    await game.frames(1);
+    assert.equal(game.attentionScoring, null, "test mod cleared: unset");
+  },
+};"#,
+    );
+    passes(&s, "main");
+}
+
+/// `camera.nudge`, `camera.suppressAutoCenter`, and `camera.lookDelta` through the script API: validates nudge bounds,
+/// updates fake camera state, suppresses and cleans up auto-centering on release/stop, and caches lookDelta per frame.
+#[test]
+fn camera_nudge_suppress_and_look_delta_work_end_to_end() {
+    let s = Scratch::new("camera-extensions");
+    s.write(
+        "main/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/main", "name": "CamExt", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "multiplayer": "all", "permissions": ["state.read", "camera.write", "input.read"],
+  "settings": [
+    { "id": "supp", "type": "toggle", "label": "Suppress", "default": true },
+    { "id": "nudge", "type": "slider", "label": "Nudge", "min": -30, "max": 30, "step": 5, "default": 0 }
+  ] }"#,
+        ),
+    );
+    s.write(
+        "main/src/main.js",
+        r#"import { ArgumentError } from "longshot";
+import camera from "longshot/camera";
+import { update } from "longshot/game";
+import log from "longshot/log";
+import settings, { changed } from "longshot/settings";
+let held = null;
+function syncSupp() {
+  if (settings.get("supp")) {
+    if (!held) held = camera.suppressAutoCenter();
+  } else if (held) {
+    held.release();
+    held = null;
+  }
+}
+changed.on((ev) => {
+  if (!ev || ev.id === "supp" || ev.key === "supp") syncSupp();
+  if (!ev || ev.id === "nudge" || ev.key === "nudge") {
+    const v = settings.get("nudge");
+    if (v !== 0) camera.nudge({ yaw: v });
+  }
+});
+syncSupp();
+
+let validated = false;
+update.on(() => {
+  if (!validated) {
+    validated = true;
+    for (const bad of [{ yaw: 40 }, { pitch: -35 }, { yaw: NaN }]) {
+      try {
+        camera.nudge(bad);
+        log.error("expected ArgumentError");
+      } catch (e) {
+        if (!(e instanceof ArgumentError)) log.error(`wrong error ${e}`);
+      }
+    }
+    log.info("validated");
+  }
+  const d1 = camera.lookDelta();
+  const d2 = camera.lookDelta();
+  if (d1 !== d2) log.error("lookDelta not cached in frame");
+  if (d1.mouseDx !== 0 || d1.stickActive) {
+    log.info(`delta:${d1.mouseDx},${d1.mouseDy},${d1.stickActive},${d1.freeCamera}`);
+  }
+});
+"#,
+    );
+    s.write(
+        "main/test/t.test.js",
+        r#"import { has } from "longshot";
+export default {
+  "nudge, suppressAutoCenter, and lookDelta": async (game, assert) => {
+    await game.frames(1);
+    assert.equal(has("camera.nudge"), true);
+    assert.equal(has("camera.suppressAutoCenter"), true);
+    assert.equal(has("camera.lookDelta"), true);
+    assert.ok(game.logs.some((l) => l.text === "validated"), "validation in mod passed");
+    assert.equal(game.logs.some((l) => l.level === "error"), false);
+
+    assert.equal(game.camera.autoCenterSuppressed, true, "main holds suppressAutoCenter at start");
+    game.setSetting("supp", false);
+    await game.frames(1);
+    assert.equal(game.camera.autoCenterSuppressed, false, "released via setting");
+
+    await game.turnOff();
+    game.setSetting("supp", true);
+    await game.turnOn();
+    await game.frames(1);
+    assert.equal(game.camera.autoCenterSuppressed, true, "re-acquired after turnOn");
+    await game.turnOff();
+    await game.frames(1);
+    assert.equal(game.camera.autoCenterSuppressed, false, "turnOff/stop cleaned up suppression");
+    await game.turnOn();
+
+    game.camera.set({ position: { x: 0, y: 1.5, z: -5 }, target: { x: 0, y: 1.5, z: 0 } });
+    game.setSetting("nudge", 30);
+    await game.frames(2);
+    assert.equal(game.camera.nudges.length, 1);
+    assert.ok(Math.abs(game.camera.nudges[0].yaw - 30) < 1e-4);
+    assert.ok(game.camera.view.position.x < -2.4, "rotated camera eye around target by +30 deg");
+
+    game.camera.setLookDelta({ mouseDx: 42, mouseDy: -5, stickActive: true, freeCamera: true, lastManualMs: 20 });
+    await game.frames(1);
+    assert.ok(game.logs.some((l) => l.text === "delta:42,-5,true,true"), "mod read fake lookDelta cleanly");
+  },
+};"#,
+    );
+    passes(&s, "main");
+}
+
 /// The rupees' range is the wallet's size, read from the flag `player.state().maxRupees` reads, up to the Giant's
 /// Wallet's 1000: both setters take 1000 with it, refuse 501 with the Adult's Wallet and leave the balance (#3516).
 #[test]

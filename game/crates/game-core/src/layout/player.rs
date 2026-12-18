@@ -80,6 +80,44 @@ pub const CANDIDATES_MAX: i32 = 64;
 pub const ATTENTION_BASIS_RECEIVER_REG: usize = 24;
 /// `player.attentionScore` (f_807a9200 + 0x138): register holding the receiver actor being scored for candidate order.
 pub const ATTENTION_SCORE_RECEIVER_REG: usize = 19;
+/// `player.attentionScoreWeight` (`f_807a9200 + 0x1a8`): register holding the candidate's `NODE_RECORD` (`x21`).
+pub const ATTENTION_SCORE_RECORD_REG: usize = 21;
+/// `player.attentionScoreWeight` (f_807a9200 + 0x1a8): register holding native angleFactor (`s0`).
+pub const ATTENTION_SCORE_ANGLE_VREG: usize = 0;
+/// `player.attentionScoreWeight` (f_807a9200 + 0x1a8): register holding native distFactor (`s8`).
+pub const ATTENTION_SCORE_DIST_VREG: usize = 8;
+/// `player.attentionScoreWeight` (`f_807a9200 + 0x1a8`): callee-saved horizontal delta x (`s11`, metres).
+pub const ATTENTION_SCORE_DX_VREG: usize = 11;
+/// `player.attentionScoreWeight` (`f_807a9200 + 0x1a8`): callee-saved horizontal delta z (`s9`, metres).
+pub const ATTENTION_SCORE_DZ_VREG: usize = 9;
+/// `player.attentionScoreWeight` (`f_807a9200 + 0x1a8`): callee-saved additive priority bonus (`s15`) used in `fadd s3, s1, s15`.
+pub const ATTENTION_SCORE_BONUS_VREG: usize = 15;
+/// In a candidate's record (`x21`): u32 attention type (`1` = LockOn, vs `(A)` Talk/Check/Grab or AutoAim).
+pub const NODE_RECORD_ATTENTION_TYPE: Field<u32> = Field::new(48);
+/// Native `AttentionType` value indicating Z-Target Lock-On (`f_807a9200` checks `ldr w8, [x21, #48]; cmp w8, #1`).
+pub const ATTENTION_TYPE_LOCK_ON: u32 = 1;
+/// `player.attentionScoreWeight` (`f_807a9200 + 0x1a8`): per-actor minimum priority band (`s1`, loaded at `+0x44`).
+pub const ATTENTION_SCORE_MIN_PRIO_VREG: usize = 1;
+/// `player.attentionScoreWeight` (`f_807a9200 + 0x1a8`): per-actor maximum priority band (`s2`, loaded at `+0x48`).
+pub const ATTENTION_SCORE_MAX_PRIO_VREG: usize = 2;
+/// In an attention client (`x26`): byte flag `1` marking receiver-owned cones (Link's Z-target/Navi cone).
+pub const ATTENTION_CLIENT_RECEIVER_OWNED: Field<u8> = Field::new(16);
+/// `player.attentionRange` / `player.attentionRangeOther`: register holding receiver actor (`x24`).
+pub const ATTENTION_RANGE_RECEIVER_REG: usize = 24;
+/// `player.attentionRange` / `player.attentionRangeOther`: register holding attention client (`x26`).
+pub const ATTENTION_RANGE_CLIENT_REG: usize = 26;
+/// `player.attentionRange` / `player.attentionRangeOther`: float register holding effective radius (`s0`).
+pub const ATTENTION_RANGE_VREG: usize = 0;
+/// `player.attentionBroadRange` (`f_807a9600 + 0x1fe8`): register holding attention component (`x24`).
+pub const ATTENTION_BROAD_RANGE_COMPONENT_REG: usize = 24;
+/// `player.attentionBroadRange` (`f_807a9600 + 0x1fe8`): float register holding squared range (`s1`).
+pub const ATTENTION_BROAD_RANGE_SQ_VREG: usize = 1;
+/// `player.attentionCone` / `player.attentionConeOther`: register holding receiver actor (`x24`).
+pub const ATTENTION_CONE_RECEIVER_REG: usize = 24;
+/// `player.attentionCone` / `player.attentionConeOther`: register holding attention client (`x26`).
+pub const ATTENTION_CONE_CLIENT_REG: usize = 26;
+/// `player.attentionCone` / `player.attentionConeOther`: float register holding cone half-angle in degrees (`s10`).
+pub const ATTENTION_CONE_DEG_VREG: usize = 10;
 /// In his attention component: the seconds lock-on stays invalid. While it is above about 1e-7, f_82de63f0 (its
 /// class's slot 0x88) does not put the component among the attention system's active receivers. The BT action sets
 /// it, and [`ATTENTION_INVALID_SET`], to its seconds, and [`ATTENTION_INVALID_END`] to -1.
