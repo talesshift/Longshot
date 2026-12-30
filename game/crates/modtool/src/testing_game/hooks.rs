@@ -1365,6 +1365,10 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         // (Link's lock-on held invalid now, as the game reads it: a mod's player.blockLockOn)
         "lockOnBlocked" => Ok(json!(g.world.lock_on_blocked())),
+        // (Link's active horizontal attention direction from player.setAttentionDirection, degrees, or null)
+        "attentionDirection" => Ok(json!(
+            game_core::player::attention_direction().map(|[fx, fz]| f64::from(fx).atan2(f64::from(fz)).to_degrees())
+        )),
         // (the navmesh nav.closest is answered from: flat areas, each { min: {x, z}, max: {x, z}, y }; null, none)
         "navmesh" => {
             let areas = match a {

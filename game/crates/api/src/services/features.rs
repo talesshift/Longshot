@@ -316,6 +316,9 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         "player.setSpeedRate" | "player.clearSpeedRate" | "player.state.gait" => &SPEED_SITES,
         // (the mods' preferred target is taken where the attention system picks Link's lock-on)
         "player.preferTarget" | "player.clearPreferredTarget" => &["player.lockOnPick"],
+        "player.setAttentionDirection" | "player.clearAttentionDirection" => {
+            &["player.attentionBasis", "player.attentionBasisOther", "player.attentionScore"]
+        }
         "player.roll" => &[
             "player.rollButton",
             "player.rollPrompt",
@@ -505,6 +508,9 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         // (the attention system's update named in this build; the actor named through the list)
         "player.preferTarget" | "player.clearPreferredTarget" => {
             game_core::player::prefer_target_available() && actors_have(Actors::LIST)
+        }
+        "player.setAttentionDirection" | "player.clearAttentionDirection" => {
+            game_core::player::attention_direction_available()
         }
         "player.resetAirPeak" => player_has(game_core::player::field::PRESENT | game_core::player::field::AIR_PEAK),
         "player.set" => {
@@ -893,6 +899,14 @@ mod tests {
         // (Link's preferred lock-on target: the attention system's pick)
         assert_eq!(sites_of("player.preferTarget"), ["player.lockOnPick"]);
         assert_eq!(sites_of("player.clearPreferredTarget"), ["player.lockOnPick"]);
+        assert_eq!(
+            sites_of("player.setAttentionDirection"),
+            ["player.attentionBasis", "player.attentionBasisOther", "player.attentionScore"]
+        );
+        assert_eq!(
+            sites_of("player.clearAttentionDirection"),
+            ["player.attentionBasis", "player.attentionBasisOther", "player.attentionScore"]
+        );
         // (his roll: the game's question's three sites, its start, its pace and its turn; its rate, as any animation's)
         assert_eq!(sites_of("player.roll").len(), 6);
         assert_eq!(sites_of("player.setRollRate"), ["actors.animAdvance"]);
@@ -910,6 +924,7 @@ mod tests {
             "player.resetAirPeak",
             "player.setSpeedRate",
             "player.preferTarget",
+            "player.setAttentionDirection",
         ] {
             assert!(!named(name, FeatureKind::Function, false, Drawn::default()), "{name}");
         }

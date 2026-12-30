@@ -1597,6 +1597,47 @@ export default {
     passes(&s, "block");
 }
 
+/// `player.setAttentionDirection` and `player.clearAttentionDirection` through the script API.
+#[test]
+fn attention_direction_through_the_api() {
+    let s = Scratch::new("attention-direction");
+    s.write(
+        "attn/mod.toml",
+        crate::testing::toml_of(
+            r#"{ "id": "local/attn", "name": "Attn", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "multiplayer": "all", "permissions": ["state.read", "state.write"] }"#,
+        ),
+    );
+    s.write("attn/src/main.js", "");
+    s.write(
+        "attn/test/t.test.js",
+        r#"import player from "longshot/player";
+export default {
+  "set, update, clear, and stop release": async (game, assert) => {
+    game.enterMap("test-field").setPlayer({ position: { x: 0, y: 0, z: 0 } });
+    await game.frames(1);
+    assert.equal(game.attentionDirection, null);
+    player.setAttentionDirection(90);
+    await game.frames(1);
+    assert.equal(Math.round(game.attentionDirection), 90);
+    player.setAttentionDirection(-45);
+    await game.frames(1);
+    assert.equal(Math.round(game.attentionDirection), -45);
+    player.clearAttentionDirection();
+    await game.frames(1);
+    assert.equal(game.attentionDirection, null);
+    player.setAttentionDirection(180);
+    await game.frames(1);
+    assert.equal(Math.round(Math.abs(game.attentionDirection)), 180);
+    game.stop();
+    await game.frames(1);
+    assert.equal(game.attentionDirection, null);
+  },
+};"#,
+    );
+    passes(&s, "attn");
+}
+
 /// `player.preferTarget` through the script API: the game's lock-on takes the preferred actor when it is among its
 /// candidates, its own first otherwise; every mod's in load order; cleared or the mod stopped prefers nothing; never a
 /// lock-on while a block stands.

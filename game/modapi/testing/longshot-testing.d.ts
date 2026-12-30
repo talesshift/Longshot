@@ -1087,6 +1087,9 @@ declare module "longshot/testing" {
      *  after the block, a lock-on that stood (setTarget) ends, none starts, and Navi attends to nothing
      *  (setAttention). */
     readonly lockOnBlocked: boolean;
+    /** Link's active horizontal attention direction in degrees (0 toward +z, 90 toward +x) from
+     *  `player.setAttentionDirection`, or null when no mod sets one. */
+    readonly attentionDirection: number | null;
     /** The map's navmesh for `nav.closest` and `nav.path`: flat walkable areas (x and z from `min` to `max`, at height
      *  `y`), each query answered at once: the closest point of them within its radius; a path straight within one
      *  area, else through the middle of where the areas meet (edges touching or overlapping, heights within 0.5 m),
