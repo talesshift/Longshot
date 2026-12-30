@@ -235,6 +235,17 @@ frames was the target from the next frame, all 30; cleared while held, the game'
 6 m away with the third at 45 degrees to his facing, that one was never locked on to, preferred or not: not among the
 game's candidates. No fault. Not seen: Linux.
 
+### Link's attention scoring
+
+`player.setAttentionScoring(options)` and `player.clearAttentionScoring()` customize Z-target LockOn candidate ranking,
+range, and initial cone via six worker-thread engine sites in build `e0f3ccfa`:
+`player.attentionScoreWeight` (`f_807a9200` + `0x1a8`), `player.attentionRange` (`f_807a9600` + `0xe90`),
+`player.attentionRangeOther` (`f_807a9600` + `0x1e8c`), `player.attentionBroadRange` (`f_807a9600` + `0x1fe8`),
+`player.attentionCone` (`f_807a9600` + `0x1614`), and `player.attentionConeOther` (`f_807a9600` + `0x2708`).
+Scoring changes apply only to `LockOn` candidates (`[x21 + 48] == 1`), actor-owned cones default to `"keep"`, and
+boss arenas retain at least their native radius when `rangeScale >= 1.0`. Revoking `state.write` drops the active
+override at the next `lock_on_step`.
+
 ### What Navi attends to
 
 `player.attention()` is `game_core::player::attention`, read as the game's QueryNaviGetAttentionActorLink

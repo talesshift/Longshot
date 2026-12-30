@@ -873,7 +873,7 @@ import player from "longshot/player";
 
 Link: position, velocity, health, rupees, the highest point of his jump, his gait and movement speed, his own actor, what he is Z-targeting (and keeping him from it) and what Navi points out. Since 0.1.
 
-Exports: `state`, `actor`, `target`, `attention`, `blockLockOn`, `preferTarget`, `clearPreferredTarget`, `magic`, `refillMagic`, `setFullMagicHighlight`, `set`, `setPosition`, `kill`, `resetAirPeak`, `speeds`, `setSpeedRate`, `clearSpeedRate`, `roll`, `setRollRate`, `clearRollRate`, `setAge`, `provideStat`, and `default`.
+Exports: `state`, `actor`, `target`, `attention`, `blockLockOn`, `preferTarget`, `clearPreferredTarget`, `setAttentionScoring`, `clearAttentionScoring`, `magic`, `refillMagic`, `setFullMagicHighlight`, `set`, `setPosition`, `kill`, `resetAirPeak`, `speeds`, `setSpeedRate`, `clearSpeedRate`, `roll`, `setRollRate`, `clearRollRate`, `setAge`, `provideStat`, and `default`.
 
 ### state()
 
@@ -993,6 +993,39 @@ Clears this mod's preferred target (`preferTarget`); other mods' preferences sta
 | Context | `mod` |
 | Since | 0.1 |
 | Feature | `player.clearPreferredTarget` |
+| Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError` |
+
+### setAttentionScoring()
+
+```
+setAttentionScoring(options: AttentionScoringOptions) -> void
+```
+
+Customizes how Link's attention system weights target angle versus distance when ranking candidates (both Navi's `attention()` and `target()`). Every mod's together: the first running mod in load order wins. The weights stay active until replaced, cleared with `clearAttentionScoring()`, the mod loses `state.write`, or the mod stops. At most 64 mods set attention scoring at once (`LimitError` past that).
+
+| | |
+|---|---|
+| Permission | `state.write` |
+| Context | `mod` |
+| Since | 0.1 |
+| Feature | `player.setAttentionScoring` |
+| `options` | [AttentionScoringOptions](#attentionscoringoptions-record): Angle weight, distance weight, and cone limit. |
+| Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `LimitError` |
+
+### clearAttentionScoring()
+
+```
+clearAttentionScoring() -> void
+```
+
+Clears this mod's custom attention scoring (`setAttentionScoring`); other mods' settings stand, or the game's own scoring returns when none remain.
+
+| | |
+|---|---|
+| Permission | `state.write` |
+| Context | `mod` |
+| Since | 0.1 |
+| Feature | `player.clearAttentionScoring` |
 | Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError` |
 
 ### magic()
@@ -9178,6 +9211,16 @@ An enum: one of these strings. How Link moves as the player steers him (`player.
 | `run` | From 0.8 of his run to 1.09 of it. |
 | `sprint` | From 1.09 of his run: the game's sprint, 1.18 his run. |
 
+### ReceiverOwnedMode (enum)
+
+An enum: one of these strings. How `player.setAttentionScoring` treats actor-owned attention zones (`exp=False` / `receiver_owned == 0`), such as Ganon's 145 deg lock-on cone, shopkeepers, signs, and tombstones. Since 0.1.
+
+| Value | Meaning |
+|---|---|
+| `keep` | Keep native actor-owned ranges and cones untouched (progression-safe default). |
+| `expandRange` | Allow gentle up to 1.5x range expansion without altering actor-owned cones or shrinking below native radius. |
+| `full` | Apply rangeScale and widened maxAngle to actor-owned zones too, never shrinking below the actor's native cone or radius when enlarging. |
+
 ### ProgressState (enum)
 
 An enum: one of these strings. A line of the Progress catalogue in the save being played (`longshot/progress`). Since 0.1.
@@ -9839,6 +9882,22 @@ An options record: every field may be left out. The options of `player.setSpeedR
 | Field | Type | Meaning | Feature |
 |---|---|---|---|
 | `gait` | [Gait](#gait-enum) | The gait the rate is for: it applies while `state().gait` is that one, on top of a rate on every path. Left out, the rate on every path (walk, run, sprint and swim). |  |
+
+### AttentionScoringOptions (record)
+
+An options record: every field may be left out. The options of `player.setAttentionScoring`: each may be left out (its game-like default). Never null: leave a field out instead. A field this version does not have is an ArgumentError. Since 0.1.
+
+| Field | Type | Meaning | Feature |
+|---|---|---|---|
+| `angleWeight` | `number` | Exponent on normalized angle alignment `0.5 * (1 + cos(theta))`, 0 to 32 (0 ignores angle, higher strongly favors center aim); left out, 1. |  |
+| `distanceWeight` | `number` | Exponent on native distance decay `distFactor`, 0 to 8 (0 ignores distance, 1 keeps native falloff, higher strongly favors close targets); left out, 1. |  |
+| `maxAngle` | [Degrees](#degrees-unit) | Maximum half-angle of the targeting cone in degrees, 5 to 180 (overrides native cone and sets out-of-cone score to 0); left out, 180. |  |
+| `lineWeight` | `number` | Exponential decay per metre of perpendicular distance from the forward center aim ray (`2^(-lineWeight * d_ray)`), 0 to 4; left out, 0. |  |
+| `rangeScale` | `number` | Multiplier on native detection radius, 0.25 to 4.0 (allows locking onto more distant targets; never shrinks bosses below native radius when >= 1); left out, 1. |  |
+| `maxDistance` | [Metres](#metres-unit) | Hard maximum distance ceiling in metres, 0 to 60 (0 leaves native scaled distance ceiling untouched; bosses with larger native radii keep at least their native radius when rangeScale >= 1); left out, 0. |  |
+| `nativePriorityWeight` | `number` | Blend weight for native actor `[s1, s2]` priority bands on LockOn candidates, 0 to 1 (0 = pure Multiply gradient, 0.25 = game-aware hybrid, 1 = vanilla tiers); left out, 1. |  |
+| `hysteresisScale` | `number` | Scale factor for the game's lock-on/Navi `s15` stability bonus on LockOn candidates, 0 to 1 (0 = none, 0.35 = gentle anti-jitter, 1 = vanilla); left out, 1. |  |
+| `receiverOwnedMode` | [ReceiverOwnedMode](#receiverownedmode-enum) | How to handle actor-owned zones (`receiver_owned == 0`): `"keep"` (default), `"expandRange"`, or `"full"`. |  |
 
 ### PlayerChanges (record)
 
@@ -12003,6 +12062,7 @@ A field's feature is the path of the function returning its record (or a list of
 | `player.actor` | function |
 | `player.attention` | function |
 | `player.blockLockOn` | function |
+| `player.clearAttentionScoring` | function |
 | `player.clearPreferredTarget` | function |
 | `player.clearRollRate` | function |
 | `player.clearSpeedRate` | function |
@@ -12016,6 +12076,7 @@ A field's feature is the path of the function returning its record (or a list of
 | `player.set` | function |
 | `player.setAge` | function |
 | `player.setAge.whileHere` | option |
+| `player.setAttentionScoring` | function |
 | `player.setFullMagicHighlight` | function |
 | `player.setPosition` | function |
 | `player.setRollRate` | function |

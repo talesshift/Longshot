@@ -26,6 +26,7 @@
 # player.rollButton to player.rollTurn (a mod's roll) after player.lockOnPick, 2026-12-26.
 # postfx.* (the mods' softened screen effects) after hud.lockOnHidden, 2026-12-26.
 # screens.* (the screens' pool with the map markers' room, #4695) after output.afterGraphicsHeap, 2026-12-28.
+# player.attentionScoreWeight, attentionRange*, attentionBroadRange, attentionCone* (player.setAttentionScoring) after player.lockOnPick, 2026-12-30.
 
 text.letterStep	system/text
 opening.request	core
@@ -376,6 +377,12 @@ actors.answers.isThrown	core
 actors.answers.isPutAway	core
 actors.lights	core
 player.lockOnPick	core
+player.attentionScoreWeight	core
+player.attentionRange	core
+player.attentionRangeOther	core
+player.attentionBroadRange	core
+player.attentionCone	core
+player.attentionConeOther	core
 player.rollButton	core
 player.rollPrompt	core
 player.rollStart	core

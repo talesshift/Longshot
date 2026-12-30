@@ -1365,6 +1365,22 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
         }
         // (Link's lock-on held invalid now, as the game reads it: a mod's player.blockLockOn)
         "lockOnBlocked" => Ok(json!(g.world.lock_on_blocked())),
+        // (Link's active custom attention scoring weights from player.setAttentionScoring, or null)
+        "attentionScoring" => Ok(json!(game_core::player::attention_scoring().map(|s| json!({
+            "angleWeight": s.angle_weight,
+            "distanceWeight": s.distance_weight,
+            "maxAngle": s.max_angle,
+            "lineWeight": s.line_weight,
+            "rangeScale": s.range_scale,
+            "maxDistance": s.max_distance,
+            "nativePriorityWeight": s.native_priority_weight,
+            "hysteresisScale": s.hysteresis_scale,
+            "receiverOwnedMode": match s.receiver_owned_mode {
+                game_core::player::ReceiverOwnedMode::Keep => "keep",
+                game_core::player::ReceiverOwnedMode::ExpandRange => "expandRange",
+                game_core::player::ReceiverOwnedMode::Full => "full",
+            },
+        })))),
         // (the navmesh nav.closest is answered from: flat areas, each { min: {x, z}, max: {x, z}, y }; null, none)
         "navmesh" => {
             let areas = match a {

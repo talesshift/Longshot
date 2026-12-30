@@ -188,6 +188,12 @@ update.on(() => {
 });
 ```
 
+`player.setAttentionScoring(options)` and `player.clearAttentionScoring()` (`state.write`) customize LockOn candidate
+ranking (angle, radial proximity, perpendicular aim-corridor decay, range scale/ceiling, cone limit, native `[s1, s2]`
+band blending, `s15` hysteresis, and actor-owned zone policy defaulting to `"keep"`). Leaves `(A)` prompts and Ocarina
+triggers untouched, never shrinks boss arenas when `rangeScale >= 1`, and drops automatically when cleared, on
+`state.write` revocation, or on mod stop. Features `player.setAttentionScoring` and `player.clearAttentionScoring`.
+
 **Not yet: alertness** (whether an actor has noticed Link, or is fighting): the game keeps no single field for it that
 all actors share. The nearest, an actor's "suspicious" flag, has not been seen to change in a run, so it is not offered
 until one shows it does. Who lifted something is the lift events' `lifter` ([Lifting and throwing](#lifting-and-throwing)).

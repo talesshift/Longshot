@@ -14,10 +14,10 @@ use std::rc::Rc;
 use game_sites::MainThread;
 
 use crate::bindings::{
-    ActorInfo, Age, AgeSwitchOptions, EventId, FilterId, FlagChange, FlagsChange, Gait, GameApi, GameFlagKind,
-    GameFlagsApi, GameMode, GamePaused, GameState, MagicMeter, MapLoaded, MapLoading, Permission, PlayerApi,
-    PlayerAttention, PlayerChanges, PlayerSpeeds, PlayerStat, PlayerState, PositionOptions, SaveWriting, Song,
-    SongPlayed, SongSource, SpeedRateOptions, TextShown, Vec3,
+    ActorInfo, Age, AgeSwitchOptions, AttentionScoringOptions, EventId, FilterId, FlagChange, FlagsChange, Gait,
+    GameApi, GameFlagKind, GameFlagsApi, GameMode, GamePaused, GameState, MagicMeter, MapLoaded, MapLoading,
+    Permission, PlayerApi, PlayerAttention, PlayerChanges, PlayerSpeeds, PlayerStat, PlayerState, PositionOptions,
+    SaveWriting, Song, SongPlayed, SongSource, SpeedRateOptions, TextShown, Vec3,
 };
 use crate::call::{CallCx, ModId, Promise};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -1043,6 +1043,14 @@ impl PlayerApi for Services {
 
     fn clear_preferred_target(&self, cx: &mut CallCx<'_>) -> ApiResult<()> {
         self.player_prefer_target(cx, None).map(|_| ())
+    }
+
+    fn set_attention_scoring(&self, cx: &mut CallCx<'_>, options: &AttentionScoringOptions) -> ApiResult<()> {
+        self.player_set_attention_scoring(cx, Some(options))
+    }
+
+    fn clear_attention_scoring(&self, cx: &mut CallCx<'_>) -> ApiResult<()> {
+        self.player_set_attention_scoring(cx, None)
     }
 
     fn block_lock_on(&self, cx: &mut CallCx<'_>) -> ApiResult<Handle> {

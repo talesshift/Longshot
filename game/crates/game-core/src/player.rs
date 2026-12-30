@@ -24,6 +24,9 @@ use crate::locations::Location;
 use crate::mem;
 use crate::state::PLAYER_PRESENT_NS;
 
+mod attention_scoring;
+pub use attention_scoring::*;
+
 /// The fields this service reads, as bits of [`features`].
 pub mod field {
     /// Whether Link is in play.
