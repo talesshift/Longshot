@@ -693,22 +693,30 @@ pub fn site_pick(table: &PickTable, component: u64, node: u64) -> u64 {
     let n = layout::ATTENTION_CANDIDATES.read(component).unwrap_or(0).clamp(0, layout::CANDIDATES_MAX);
     let Some(nodes) = ptr_at(component, layout::ATTENTION_NODES) else { return node };
     let actor_of = |nd: u64| ptr_at(nd, layout::NODE_RECORD).and_then(|r| ptr_at(r, layout::CANDIDATE_ACTOR));
-    // (the best match so far: its entry's rank and its node)
-    let mut best: Option<(usize, u64)> = None;
+    // (the best match so far: its entry's rank, list index, and node)
+    let mut best: Option<(usize, u32, u64)> = None;
     for i in 0..n.unsigned_abs() {
         let Some(nd) = mem::read_ptr(nodes, u64::from(i) * 8).filter(|p| p & 7 == 0) else { continue };
         let Some(actor) = actor_of(nd) else { continue };
-        let ahead = best.map_or(entries.len(), |(r, _)| r);
+        let ahead = best.map_or(entries.len(), |(r, _, _)| r);
         let Some(rank) = entries[..ahead].iter().position(|e| e.actor == actor) else { continue };
         if crate::layout::actors::SERIAL.read(actor) != Some(entries[rank].serial) {
             continue;
         }
-        best = Some((rank, nd));
+        best = Some((rank, i, nd));
         if rank == 0 {
             break;
         }
     }
-    let Some((_, nd)) = best else { return node };
+    let Some((_, idx, nd)) = best else { return node };
+    // Promote winning node into ATTENTION_NODES[0] under the list mutex so downstream reads (Navi, (A) Talk,
+    // lock-on camera) agree with system+0xb68 (`player.target()`).
+    if idx != 0
+        && let Some(first_slot) = mem::read_ptr(nodes, 0)
+    {
+        let _ = mem::write::<u64>(nodes, 0, nd);
+        let _ = mem::write::<u64>(nodes, u64::from(idx) * 8, first_slot);
+    }
     k.found.fetch_add(1, Ordering::Relaxed);
     if nd != node {
         k.changed.fetch_add(1, Ordering::Relaxed);
@@ -831,6 +839,48 @@ pub fn attention() -> Option<Attention> {
     let mode = layout::NAVI_MODE.copy(part)?;
     let kind = if mode == layout::NAVI_MODE_ATTEND { layout::NAVI_KIND.copy(part)? } else { mode };
     Some(Attention { target, kind })
+}
+
+/// Whether this build can read Link's attention component candidate list (`player.attentionCandidates`).
+#[must_use]
+pub fn attention_candidates_available() -> bool {
+    Location::player_attentionClass.addr() != 0
+}
+
+/// The actors currently in Link's attention component candidate list, in the game's priority order.
+/// Non-faulting copied reads (`Field::copy` / `mem::copy`), safe from any thread without locks.
+#[must_use]
+pub fn attention_candidates() -> Vec<crate::actors::ActorRef> {
+    let Some(link) = now_actor_copied() else { return Vec::new() };
+    let class = Location::player_attentionClass.addr();
+    if class == 0 {
+        return Vec::new();
+    }
+    let ptr = |base: u64, f: mem::Field<u64>| f.copy(base).filter(|&p| p != 0 && p & 7 == 0);
+    let Some(components) = ptr(link, layout::COMPONENTS) else { return Vec::new() };
+    let Some(component) = ptr(components, layout::COMPONENTS_ATTENTION) else { return Vec::new() };
+    if layout::ACTOR_VTABLE.copy(component) != Some(class) || layout::ATTENTION_ACTOR.copy(component) != Some(link) {
+        return Vec::new();
+    }
+    let count = layout::ATTENTION_CANDIDATES.copy(component).unwrap_or(0).clamp(0, layout::CANDIDATES_MAX);
+    if count <= 0 {
+        return Vec::new();
+    }
+    let Some(nodes) = ptr(component, layout::ATTENTION_NODES) else { return Vec::new() };
+    let mut out = Vec::with_capacity(count as usize);
+    for i in 0..count.unsigned_abs() {
+        let Some(nd) = mem::copy::<u64>(nodes, u64::from(i) * 8).filter(|&p| p != 0 && p & 7 == 0) else {
+            continue;
+        };
+        let Some(rec) = ptr(nd, layout::NODE_RECORD) else { continue };
+        let Some(act) = ptr(rec, layout::CANDIDATE_ACTOR) else { continue };
+        let Some(serial) = crate::layout::actors::SERIAL.copy(act).filter(|&s| s != 0) else { continue };
+        if out.iter().any(|e: &crate::actors::ActorRef| e.address == act) {
+            continue;
+        }
+        out.push(crate::actors::ActorRef { address: act, serial });
+    }
+    out
 }
 
 /// Link now (`game_player_read`). When he is not present, the position and velocity are not read; life, rupees and
@@ -1499,5 +1549,78 @@ mod tests {
         assert!(attention().is_some());
         fake::write_u64(MOVEMENT + 24, LINK + 8);
         assert_eq!(attention(), None, "no Link");
+    }
+
+    #[test]
+    fn attention_candidates_reads_live_nodes_in_order() {
+        link();
+        const COMPONENT: u64 = 0x8090_0000;
+        const CLASS: u64 = COMPONENT + 0x200;
+        const NODES: u64 = COMPONENT + 0x1000;
+        fake::map(COMPONENT, 0x4000);
+        locations::set(Location::player_attentionClass, CLASS);
+        fake::write_u64(COMPONENTS + layout::COMPONENTS_ATTENTION.offset(), COMPONENT);
+        fake::write_u64(COMPONENT, CLASS);
+        fake::write_u64(COMPONENT + layout::ATTENTION_ACTOR.offset(), LINK);
+
+        let a1 = COMPONENT + 0x2000;
+        let a2 = COMPONENT + 0x2400;
+        let _ = crate::layout::actors::SERIAL.write(a1, 101);
+        let _ = crate::layout::actors::SERIAL.write(a2, 202);
+
+        assert!(attention_candidates().is_empty());
+
+        fake::set_now(1_000);
+        seen(LINK);
+        assert!(attention_candidates().is_empty());
+
+        let entries = [a1, a2, a1];
+        for (i, &act) in entries.iter().enumerate() {
+            let nd = NODES + 0x100 + 8 * i as u64;
+            let rec = NODES + 0x800 + 0x10 * i as u64;
+            fake::write_u64(NODES + 8 * i as u64, nd);
+            fake::write_u64(nd + layout::NODE_RECORD.offset(), rec);
+            fake::write_u64(rec + layout::CANDIDATE_ACTOR.offset(), act);
+        }
+        fake::write_u64(COMPONENT + layout::ATTENTION_NODES.offset(), NODES);
+        fake::write_u32(COMPONENT + layout::ATTENTION_CANDIDATES.offset(), 3);
+        let got = attention_candidates();
+        assert_eq!(
+            got,
+            vec![
+                crate::actors::ActorRef { address: a1, serial: 101 },
+                crate::actors::ActorRef { address: a2, serial: 202 },
+            ]
+        );
+    }
+
+    #[test]
+    fn site_pick_promotes_winning_node_to_slot_zero() {
+        const COMPONENT: u64 = 0x80a0_0000;
+        const NODES: u64 = COMPONENT + 0x4000;
+        static COUNTS: PickSiteCounts = PickSiteCounts::new();
+        fake::map(COMPONENT, 0x8000);
+        let a0 = COMPONENT + 0x1000;
+        let a1 = COMPONENT + 0x2000;
+        let n0 = NODES + 0x100;
+        let n1 = NODES + 0x108;
+        let r0 = NODES + 0x200;
+        let r1 = NODES + 0x220;
+        let _ = crate::layout::actors::SERIAL.write(a0, 11);
+        let _ = crate::layout::actors::SERIAL.write(a1, 22);
+        fake::write_u64(NODES, n0);
+        fake::write_u64(NODES + 8, n1);
+        fake::write_u64(n0 + layout::NODE_RECORD.offset(), r0);
+        fake::write_u64(n1 + layout::NODE_RECORD.offset(), r1);
+        fake::write_u64(r0 + layout::CANDIDATE_ACTOR.offset(), a0);
+        fake::write_u64(r1 + layout::CANDIDATE_ACTOR.offset(), a1);
+        fake::write_u64(COMPONENT + layout::ATTENTION_NODES.offset(), NODES);
+        fake::write_u32(COMPONENT + layout::ATTENTION_CANDIDATES.offset(), 2);
+        let mut e = [PickEntry::default(); PREFER_MAX];
+        e[0] = PickEntry { actor: a1, serial: 22, pad: 0 };
+        let t = PickTable { n: 1, pad: 0, e, counts: &COUNTS };
+        assert_eq!(site_pick(&t, COMPONENT, n0), n1);
+        assert_eq!(mem::read_ptr(NODES, 0), Some(n1), "winning node promoted to slot 0");
+        assert_eq!(mem::read_ptr(NODES, 8), Some(n0), "old slot 0 swapped cleanly to idx 1");
     }
 }

@@ -498,6 +498,12 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "player.target" => player_has(game_core::player::field::TARGET) && actors_have(Actors::LIST),
         // (Navi's owner and class named in this build; the actor named through the list)
         "player.attention" => player_has(game_core::player::field::ATTENTION) && actors_have(Actors::LIST),
+        // (Link's attention component's class named in this build; the actor named through the list)
+        "player.attentionCandidates" => {
+            player_has(game_core::player::field::PRESENT)
+                && game_core::player::attention_candidates_available()
+                && actors_have(Actors::LIST)
+        }
         // (the attention component's class and the game's clear of its candidates named in this build)
         "player.blockLockOn" => {
             player_has(game_core::player::field::PRESENT) && game_core::player::block_lock_on_available()

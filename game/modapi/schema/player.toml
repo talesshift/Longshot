@@ -77,6 +77,16 @@ lock-on; a larva killed while locked on read null from the frame its life read 0
 returns = { type = "PlayerAttention?", doc = "What she attends to now, or null." }
 
 [[function]]
+name = "attentionCandidates"
+since = "0.1"
+permission = "actors.read"
+contexts = ["mod"]
+doc = """The actors currently in Link's attention component candidate list (every actor the game says Link can \
+Z-target right now), in the game's priority order, named through the actor list as `target()` is. Empty when Link \
+is not in play or has no candidates."""
+returns = { type = "list<ActorInfo>", doc = "Link's live Z-targeting candidates in priority order." }
+
+[[function]]
 name = "blockLockOn"
 since = "0.1"
 permission = "state.write"

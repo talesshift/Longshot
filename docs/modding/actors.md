@@ -188,6 +188,9 @@ update.on(() => {
 });
 ```
 
+`player.attentionCandidates()` (`actors.read`) returns the actors currently in Link's live attention component candidate
+list in the game's priority order, mapped through `actors.list()`. Feature `player.attentionCandidates`.
+
 **Not yet: alertness** (whether an actor has noticed Link, or is fighting): the game keeps no single field for it that
 all actors share. The nearest, an actor's "suspicious" flag, has not been seen to change in a run, so it is not offered
 until one shows it does. Who lifted something is the lift events' `lifter` ([Lifting and throwing](#lifting-and-throwing)).

@@ -1037,6 +1037,10 @@ impl PlayerApi for Services {
         self.player_attention(cx)
     }
 
+    fn attention_candidates(&self, cx: &mut CallCx<'_>) -> ApiResult<Vec<ActorInfo>> {
+        self.player_attention_candidates(cx)
+    }
+
     fn prefer_target(&self, cx: &mut CallCx<'_>, actor: Handle) -> ApiResult<bool> {
         self.player_prefer_target(cx, Some(actor))
     }
