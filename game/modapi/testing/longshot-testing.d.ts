@@ -279,6 +279,10 @@ declare module "longshot/testing" {
     readonly view: null | { readonly position: Vec3; readonly target: Vec3; readonly fov: number | null;
       readonly overridden: boolean; readonly near?: number | null; readonly drivesPlayerFacing?: boolean;
       readonly roll: number; readonly lens: null | { readonly zoom: number; readonly x: number; readonly y: number } };
+    /** Nudges applied via `camera.nudge`, in order. */
+    readonly nudges: readonly { readonly yaw: number; readonly pitch: number }[];
+    /** Sets fake `camera.lookDelta()` telemetry fields for the next frames. */
+    setLookDelta(delta: { mouseDx?: number; mouseDy?: number; stickActive?: boolean; freeCamera?: boolean; lastManualMs?: number }): FakeGame;
     /** Whether the game's camera turns by itself now, as its next update takes it: false from the frame after a mod's
      *  `camera.setAutoTurn(false)`, every mod's together. */
     readonly autoTurn: boolean;

@@ -228,6 +228,7 @@ impl MouseLook {
         }
         // (no recording written or played: the mouse camera's row first, and nothing of the guest's read while it is
         // off. With one, every update goes through it, the native camera on or not)
+        let (nudge_yaw, nudge_pitch) = super::nudge::take_nudge();
         let recorded = h.movie_active();
         let native = if recorded { None } else { Some(h.on()) };
         if native == Some(false) {
@@ -238,6 +239,38 @@ impl MouseLook {
             self.was_recorded = false;
         }
         if (native == Some(false) && !h.centering_disabled()) || !looks_like_camera(cam) {
+            if !recorded
+                && looks_like_camera(cam)
+                && let Some(state) = layout::PLAYER_CAMERA_STATE.read(cam)
+            {
+                let now = h.now();
+                let free = h.free();
+                let held = h.held();
+                let is_free = layout::PLAYER_CAMERA_FREE.contains(&state)
+                    && free
+                    && !h.event()
+                    && !self.nodes.aim_recent(now)
+                    && !self.nodes.other_recent(now);
+                super::nudge::set_telemetry_camera_state(is_free, held);
+                if held {
+                    super::nudge::record_manual_activity(now);
+                }
+                if is_free
+                    && (nudge_yaw != 0.0 || nudge_pitch != 0.0)
+                    && let (Some(yaw), Some(pitch)) =
+                        (layout::PLAYER_CAMERA_YAW.read(cam), layout::PLAYER_CAMERA_PITCH.read(cam))
+                {
+                    let lo = crate::mem::read::<f32>(cam, layout::PLAYER_CAMERA_LIMITS).unwrap_or(f32::NAN);
+                    let hi = crate::mem::read::<f32>(cam, layout::PLAYER_CAMERA_LIMITS + 4).unwrap_or(f32::NAN);
+                    let (ny, np) = super::nudge::apply_nudge_angles(yaw, pitch, nudge_yaw, nudge_pitch, lo, hi);
+                    if ny.is_finite() && np.is_finite() {
+                        let _ = layout::PLAYER_CAMERA_YAW.write(cam, ny);
+                        let _ = layout::PLAYER_CAMERA_PITCH.write(cam, np);
+                    }
+                }
+            } else {
+                super::nudge::set_telemetry_camera_state(false, false);
+            }
             return;
         }
         // (the angles the game left in the camera: the aim's end below, and the trace)
@@ -364,11 +397,31 @@ impl MouseLook {
             && let Some((dx, dy)) = h.take()
             && (dx != 0 || dy != 0)
         {
+            super::nudge::record_mouse_motion(dx, dy, now);
             let (sens, invert_x, invert_y) = (h.sensitivity(), h.inverted(false), h.inverted(true));
             (dyaw, dpitch) = turn(dx, dy, sens, invert_x, invert_y);
             moved = true;
         }
         self.turned_by(held, moved);
+        let is_free_now = !recorded
+            && free
+            && !settling
+            && !h.event()
+            && !aim_recent
+            && !turn_recent
+            && !self.nodes.other_recent(now);
+        super::nudge::set_telemetry_camera_state(is_free_now, held);
+        if held {
+            super::nudge::record_manual_activity(now);
+        }
+        let mut nudged = false;
+        if is_free_now && (nudge_yaw != 0.0 || nudge_pitch != 0.0) {
+            let lo = crate::mem::read::<f32>(cam, layout::PLAYER_CAMERA_LIMITS).unwrap_or(f32::NAN);
+            let hi = crate::mem::read::<f32>(cam, layout::PLAYER_CAMERA_LIMITS + 4).unwrap_or(f32::NAN);
+            (self.target_yaw, self.target_pitch) =
+                super::nudge::apply_nudge_angles(self.target_yaw, self.target_pitch, nudge_yaw, nudge_pitch, lo, hi);
+            nudged = true;
+        }
         if moved {
             let lo = crate::mem::read::<f32>(cam, layout::PLAYER_CAMERA_LIMITS).unwrap_or(f32::NAN);
             let hi = crate::mem::read::<f32>(cam, layout::PLAYER_CAMERA_LIMITS + 4).unwrap_or(f32::NAN);
@@ -389,7 +442,7 @@ impl MouseLook {
             mc.dpitch = dpitch;
         }
         end(h, movie, &mc);
-        if !(holds || moved || keep_aim.is_some()) {
+        if !(holds || moved || nudged || keep_aim.is_some()) {
             self.trace(h, cam, state, pitch_in, yaw_in, "left to the game (the stick turned it last)");
             return;
         }

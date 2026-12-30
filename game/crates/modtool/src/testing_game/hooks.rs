@@ -1833,6 +1833,19 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             Ok(J::Null)
         }
         "cameraView" => Ok(g.camera.view()),
+        "cameraNudges" => Ok(g.camera.nudges()),
+        "cameraSetLookDelta" => {
+            let i = |k: &str| a.get(k).and_then(J::as_i64);
+            let b = |k: &str| a.get(k).and_then(J::as_bool);
+            game_core::camera::nudge::fake_set_look_delta(
+                i("mouseDx").map(|v| v as i32),
+                i("mouseDy").map(|v| v as i32),
+                b("stickActive"),
+                b("freeCamera"),
+                i("lastManualMs"),
+            );
+            Ok(J::Null)
+        }
         // (what the mods ask of the follow camera, as the game's camera sites read it: setAutoTurn, setLockOnMode)
         "cameraAutoTurn" => Ok(json!(!game_core::camera::turn::still())),
         "cameraLockOnMode" => Ok(json!(if game_core::camera::turn::free() { "free" } else { "game" })),

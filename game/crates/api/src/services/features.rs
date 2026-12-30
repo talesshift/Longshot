@@ -343,7 +343,7 @@ fn sites_of(name: &str) -> &'static [&'static str] {
         // (all of each are needed, `named_with` checks that)
         "camera.setAutoTurn" => &game_core::camera::turn::AUTO_TURN_SITES,
         "camera.setLockOnMode" => &game_core::camera::turn::LOCK_ON_SITES,
-        "camera.override.drivePlayerFacing" => &["camera.update"],
+        "camera.override.drivePlayerFacing" | "camera.nudge" | "camera.lookDelta" => &["camera.update"],
         "camera.override.roll" => &["camera.view"],
         "camera.override.lens" => &["camera.lens", "jitter.viewRows", "jitter.viewRowX", "jitter.viewRowY"],
         "camera.override.collide" => &["physics.stepped", "physics.steppedOther"],
@@ -641,7 +641,9 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "actors.guarded" => actors_have(Actors::LIFE),
         "actors.spawn" | "actors.remove" => game_core::spawn::features().spawn && actors_have(Actors::LIST),
         "actors.despawn" => game_core::spawn::features().despawn && actors_have(Actors::LIST),
-        "camera" | "camera.state" | "camera.state.fov" | "camera.override" => state_has(st::MODE),
+        "camera" | "camera.state" | "camera.state.fov" | "camera.override" | "camera.nudge" | "camera.lookDelta" => {
+            state_has(st::MODE)
+        }
         // (the core's lens: through camera.lens, above)
         "camera.setFovScale" => state_has(st::MODE),
         // (a build placing some of a switch's sites would stop some of the camera's turns and not others)

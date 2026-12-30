@@ -2660,7 +2660,7 @@ import camera from "longshot/camera";
 
 The camera the game draws with: read it each frame, and set a view in its place under the claim `camera` (one mod at a time: a first-person mod and a photo mode cannot both own it). Since 0.1.
 
-Exports: `state`, `override`, `setFovScale`, `setAutoTurn`, `setLockOnMode`, `follow`, and `default`.
+Exports: `state`, `override`, `setFovScale`, `setAutoTurn`, `setLockOnMode`, `follow`, `nudge`, `lookDelta`, and `default`.
 
 ### state()
 
@@ -2767,6 +2767,41 @@ Puts the override's eye on an actor in Link's place: from then on it is the acto
 | `actor` | [Actor](#actor-handle): The actor its eye follows. |
 | Returns | `bool`: True when the eye follows it; false when the actor is not listed now (gone, or the actors are not watched). |
 | Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError`, `StaleHandleError` |
+
+### nudge()
+
+```
+nudge(delta: CameraNudge) -> void
+```
+
+Applies a smooth relative rotation (`yaw` and optional `pitch`, in degrees within -30 to 30) to the game's free player camera at its next update, working consistently with both controller and native mouse look while keeping wall collision and cutscenes untouched. Pairs naturally with `camera.setAutoTurn(false)` to drive adaptive follow cameras. Outside free states (Z-targeting, aiming, riding, cutscenes) the nudge is ignored.
+
+| | |
+|---|---|
+| Permission | `camera.write` |
+| Context | `mod` |
+| Since | 0.1 |
+| Feature | `camera.nudge` |
+| `delta` | [CameraNudge](#cameranudge-record): Relative yaw/pitch rotation in degrees. |
+| Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError` |
+
+### lookDelta()
+
+```
+lookDelta() -> CameraLookDelta
+```
+
+Reads manual mouse motion accumulated since the last frame (outside menus), right-stick look activity, and whether the gameplay camera is in free third-person control. Pairs with `input.pad.transform` so mods can still detect mouse-flick target switches while mouse orbiting is zeroed during lock-on.
+
+| | |
+|---|---|
+| Permission | `input.read` |
+| Context | `mod` |
+| Since | 0.1 |
+| Feature | `camera.lookDelta` |
+| Returns | [CameraLookDelta](#cameralookdelta-record): This frame's frozen camera look telemetry. |
+| Result | frozen; the same object for every call within one game frame |
+| Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError` |
 
 ## longshot/rules
 
@@ -10799,6 +10834,28 @@ An options record: every field may be left out. An off-centre lens (`CameraRig.l
 | `y` | `number` | Likewise up: 0.5 is its top edge; left out, 0, and within the same bound. |  |
 | `tile` | [CameraTile](#cameratile-record) | One tile of a larger picture: the zoom and the point worked out from it. |  |
 
+### CameraLookDelta (record)
+
+A record. Manual look activity and free-camera status for this frame (`camera.lookDelta`). Frozen, the same object for every call within one game frame. Since 0.1.
+
+| Field | Type | Meaning | Feature |
+|---|---|---|---|
+| `frame` | `int` | The game frame it was sampled in (`Frame.frame`). |  |
+| `mouseDx` | `int` | Horizontal mouse counts accumulated since the last frame (outside menus). |  |
+| `mouseDy` | `int` | Vertical mouse counts accumulated since the last frame. |  |
+| `stickActive` | `bool` | True while the player's right stick is steering the camera. |  |
+| `freeCamera` | `bool` | True while the gameplay camera is in free third-person follow/manual control. |  |
+| `lastManualMs` | `int` | Milliseconds elapsed since the last manual mouse or right-stick camera movement. |  |
+
+### CameraNudge (record)
+
+An options record: every field may be left out. Relative rotation applied to the free player camera (`camera.nudge`). Since 0.1.
+
+| Field | Type | Meaning | Feature |
+|---|---|---|---|
+| `yaw` | [Degrees](#degrees-unit) | Horizontal yaw delta in degrees (-30 to 30; positive turns view toward +x from +z, negative turns right); left out, 0. |  |
+| `pitch` | [Degrees](#degrees-unit) | Vertical pitch delta in degrees (-30 to 30; positive tilts down); left out, 0. |  |
+
 ### CameraRig (record)
 
 An options record: every field may be left out. The options of `camera.override`, its rig: each may be left out (the view then starts where the game's camera is, and looks where it looks). A rig is data the game works out where it builds its view each frame, so a view attached to Link follows him with no frame of delay and runs no script there. A field this version does not have is an ArgumentError, and one this game build does not have (`has("camera.override.<field>")` false) a NotAvailableError. (Spec 9.10's rig also has `bone` and a part of Link's model hidden: not in this version.) Since 0.1.
@@ -11733,6 +11790,8 @@ A field's feature is the path of the function returning its record (or a list of
 | `benchmark.stop` | function |
 | `camera` | namespace |
 | `camera.follow` | function |
+| `camera.lookDelta` | function |
+| `camera.nudge` | function |
 | `camera.override` | function |
 | `camera.override.collide` | option |
 | `camera.override.drivePlayerFacing` | option |

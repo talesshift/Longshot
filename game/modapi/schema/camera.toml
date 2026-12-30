@@ -87,3 +87,26 @@ params = [
 ]
 returns = { type = "bool", doc = "True when the eye follows it; false when the actor is not listed now (gone, or the actors are not watched)." }
 throws = ["StaleHandleError"]
+
+[[function]]
+name = "nudge"
+since = "0.1"
+permission = "camera.write"
+contexts = ["mod"]
+doc = """Applies a smooth relative rotation (`yaw` and optional `pitch`, in degrees within -30 to 30) to the game's free \
+player camera at its next update, working consistently with both controller and native mouse look while keeping wall \
+collision and cutscenes untouched. Pairs naturally with `camera.setAutoTurn(false)` to drive adaptive follow cameras. \
+Outside free states (Z-targeting, aiming, riding, cutscenes) the nudge is ignored."""
+params = [{ name = "delta", type = "CameraNudge", doc = "Relative yaw/pitch rotation in degrees." }]
+throws = ["ArgumentError"]
+
+[[function]]
+name = "lookDelta"
+since = "0.1"
+permission = "input.read"
+contexts = ["mod"]
+cache = "frame"
+doc = """Reads manual mouse motion accumulated since the last frame (outside menus), right-stick look activity, and \
+whether the gameplay camera is in free third-person control. Pairs with `input.pad.transform` so mods can still detect \
+mouse-flick target switches while mouse orbiting is zeroed during lock-on."""
+returns = { type = "CameraLookDelta", doc = "This frame's frozen camera look telemetry." }

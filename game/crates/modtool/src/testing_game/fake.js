@@ -997,6 +997,8 @@
     const camera = Object.freeze({
       set(view) { call("cameraSet", view ?? null); return self(); },
       get view() { return call("cameraView"); },
+      get nudges() { return call("cameraNudges"); },
+      setLookDelta(delta) { call("cameraSetLookDelta", delta); return self(); },
       get autoTurn() { return call("cameraAutoTurn"); },
       get lockOnMode() { return call("cameraLockOnMode"); },
     });

@@ -9,8 +9,8 @@
 use game_sites::MainThread;
 
 use crate::bindings::{
-    CameraAngles, CameraApi, CameraAttach, CameraLens, CameraLook, CameraOverrideApi, CameraRig, CameraState, Feature,
-    GameMode, GamePauseApi, HandleType, LockOnCamera, Vec3,
+    CameraAngles, CameraApi, CameraAttach, CameraLens, CameraLook, CameraLookDelta, CameraNudge, CameraOverrideApi,
+    CameraRig, CameraState, Feature, GameMode, GamePauseApi, HandleType, LockOnCamera, Vec3,
 };
 use crate::call::{CallCx, ModId};
 use crate::error::{ApiError, ApiResult, ErrorClass};
@@ -338,6 +338,8 @@ pub(crate) struct CameraService {
     fov_scales: Vec<(ModId, f64, LiveKey)>,
     /// The mods' asks of the follow camera (`setAutoTurn`, `setLockOnMode`).
     pub(super) turn: CameraTurn,
+    /// Per-frame cached `camera.lookDelta()` telemetry.
+    look_delta: Option<(i64, CameraLookDelta)>,
 }
 
 impl Default for CameraService {
@@ -358,6 +360,7 @@ impl Default for CameraService {
             turned_ns: 0,
             fov_scales: Vec::new(),
             turn: CameraTurn::default(),
+            look_delta: None,
         }
     }
 }
@@ -990,6 +993,42 @@ impl CameraApi for Services {
         self.camera_switch(cx, Switch::Free, mode == LockOnCamera::Free)
     }
 
+    fn nudge(&self, cx: &mut CallCx<'_>, delta: &CameraNudge) -> ApiResult<()> {
+        let main = cx.main()?;
+        let yaw = delta.yaw.unwrap_or(0.0);
+        let pitch = delta.pitch.unwrap_or(0.0);
+        if !yaw.is_finite() || !(-30.0..=30.0).contains(&yaw) {
+            return Err(ApiError::argument(format!("camera.nudge yaw must be finite in -30..=30, given {yaw}")));
+        }
+        if !pitch.is_finite() || !(-30.0..=30.0).contains(&pitch) {
+            return Err(ApiError::argument(format!("camera.nudge pitch must be finite in -30..=30, given {pitch}")));
+        }
+        #[allow(clippy::cast_possible_truncation, reason = "bounded to [-30, 30] degrees for f32 camera fields")]
+        game_core::camera::nudge::queue_nudge(main, yaw as f32, pitch as f32);
+        Ok(())
+    }
+
+    fn look_delta(&self, _cx: &mut CallCx<'_>) -> ApiResult<CameraLookDelta> {
+        let frame = self.frame_no();
+        let mut c = self.camera.borrow_mut();
+        if let Some((cached_frame, cached)) = &c.look_delta
+            && *cached_frame == frame
+        {
+            return Ok(cached.clone());
+        }
+        let d = game_core::camera::nudge::sample_look_delta();
+        let val = CameraLookDelta {
+            frame,
+            mouse_dx: i64::from(d.mouse_dx),
+            mouse_dy: i64::from(d.mouse_dy),
+            stick_active: d.stick_active,
+            free_camera: d.free_camera,
+            last_manual_ms: d.last_manual_ms,
+        };
+        c.look_delta = Some((frame, val.clone()));
+        Ok(val)
+    }
+
     fn state(&self, _cx: &mut CallCx<'_>) -> ApiResult<Option<CameraState>> {
         let mut c = self.camera.borrow_mut();
         let Some(v) = c.read_view() else { return Ok(None) };
@@ -1546,5 +1585,28 @@ mod tests {
         assert_eq!(wrap180(540.0), -180.0);
         let (yaw, pitch) = angles_of([0.0; 3], [0.0, 0.0, -1.0]);
         assert!((yaw.abs() - 180.0).abs() < 1e-9 && pitch == 0.0);
+    }
+
+    #[test]
+    fn nudge_validates_bounds_and_look_delta_caches_per_frame() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let s = Services::for_tests(Arc::new(MemDisk::new()));
+        let mut h = TestHost::default();
+        let id = ModId::new("me/cam");
+        {
+            let mut cx = CallCx::on_main(&main, &id, &mut h);
+            let bad = CameraApi::nudge(&s, &mut cx, &CameraNudge { yaw: Some(45.0), pitch: None }).unwrap_err();
+            assert_eq!(bad.class, ErrorClass::Argument);
+            let bad_nan = CameraApi::nudge(&s, &mut cx, &CameraNudge { yaw: Some(f64::NAN), pitch: None }).unwrap_err();
+            assert_eq!(bad_nan.class, ErrorClass::Argument);
+            CameraApi::nudge(&s, &mut cx, &CameraNudge { yaw: Some(10.0), pitch: Some(-2.5) }).unwrap();
+            let (ny, np) = game_core::camera::nudge::fake_take_nudge();
+            assert_eq!((ny, np), (10.0, -2.5));
+
+            let d1 = CameraApi::look_delta(&s, &mut cx).unwrap();
+            let d2 = CameraApi::look_delta(&s, &mut cx).unwrap();
+            assert_eq!(d1, d2, "frame-cached within one game frame");
+        }
     }
 }

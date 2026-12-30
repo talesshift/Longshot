@@ -12,12 +12,14 @@ pub struct Camera {
     pub game: Option<([f64; 3], [f64; 3], f64)>,
     /// The view drawn at the last frame: eye, target, degrees, overridden.
     pub drawn: Option<([f64; 3], [f64; 3], f64, bool)>,
+    /// Nudges queued via `camera.nudge`.
+    pub nudges: Vec<(f32, f32)>,
 }
 
 impl Default for Camera {
     /// The game's camera until a test sets one: from (0, 1.6, 3) toward (0, 1, 0), 50 degrees.
     fn default() -> Self {
-        Self { game: Some(([0.0, 1.6, 3.0], [0.0, 1.0, 0.0], FOV)), drawn: None }
+        Self { game: Some(([0.0, 1.6, 3.0], [0.0, 1.0, 0.0], FOV)), drawn: None, nudges: Vec::new() }
     }
 }
 
@@ -74,6 +76,10 @@ impl Camera {
 
     /// The game builds its view (after the mods' phase): the hooks told, and what they draw kept.
     pub fn build(&mut self) {
+        let (ny, np) = game_core::camera::nudge::fake_take_nudge();
+        if ny != 0.0 || np != 0.0 {
+            self.nudges.push((ny, np));
+        }
         let Some((eye, target, fov)) = self.game else {
             self.drawn = None;
             return;
@@ -112,5 +118,10 @@ impl Camera {
             }
             None => J::Null,
         }
+    }
+
+    /// `game.camera.nudges`: relative camera nudges applied via `camera.nudge`, in order.
+    pub fn nudges(&self) -> J {
+        J::Array(self.nudges.iter().map(|&(yaw, pitch)| json!({ "yaw": yaw, "pitch": pitch })).collect())
     }
 }

@@ -568,6 +568,7 @@ impl World {
         game_core::particles::fake_reset(&game_sites::MainThread::for_tests());
         // (and Link's lock-on block, his thread's: none held or made in a new world)
         game_core::player::fake_reset_lock_on_block();
+        game_core::camera::nudge::fake_reset_nudge();
         // (nor a roll asked of him)
         game_core::roll::fake_reset();
         let start = CLOCK.fetch_add(86_400_000_000_000, Ordering::Relaxed);
