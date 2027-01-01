@@ -1276,6 +1276,7 @@ have, so a mod written for a newer API runs on an older game and asks rather tha
 `player.setAge`,
 `player.setAge.whileHere`,
 `player.setAttentionScoring`,
+`player.setAttentionScoring.directLockSwitch`,
 `player.setFullMagicHighlight`,
 `player.setPosition`,
 `player.setRollRate`,

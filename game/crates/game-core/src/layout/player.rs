@@ -83,6 +83,19 @@ pub const ATTENTION_CANDIDATES: Field<i32> = Field::new(0x78);
 /// word is its candidate's record, whose [`CANDIDATE_ACTOR`] is the actor. The attention system's update (f_8022ffc0)
 /// locks on to the first node's actor, read under the list's mutex (+0x98).
 pub const ATTENTION_NODES: Field<u64> = Field::new(0x80);
+/// In his attention component: total raw detected candidates populated by `f_807a9600` / sorted by `f_807ad400`,
+/// before `f_80608d00` truncates `ATTENTION_NODES` while locked on. Build e0f3ccfa.
+pub const ATTENTION_RAW_CANDIDATES: Field<i32> = Field::new(0x28);
+/// In his attention component: raw candidate node array (`[comp, +0x30]`), partitioned by type via [`ATTENTION_TYPE_STARTS_AT`].
+pub const ATTENTION_RAW_NODES: Field<u64> = Field::new(0x30);
+/// In his attention component: 11 × i32 start indices into [`ATTENTION_RAW_NODES`] (slot 1 at `+0x3c` is `LockOn`, `-1` empty).
+pub const ATTENTION_TYPE_STARTS_AT: u64 = 0x38;
+/// Number of attention type buckets in [`ATTENTION_TYPE_STARTS_AT`].
+pub const ATTENTION_TYPE_COUNT: usize = 11;
+/// In his attention component: priority actor id read by `f_80609ac0` when `mode == 2` (`ForcePriorityActor`, flag bit `0x20` at `+0x1bc`).
+pub const ATTENTION_FORCE_ACTOR_ID: Field<u32> = Field::new(0x1b8);
+/// In an actor: its numeric id (`[actor, #0x18]`), matched against [`ATTENTION_FORCE_ACTOR_ID`] in `f_80609ac0`.
+pub const ACTOR_ID: Field<u32> = Field::new(0x18);
 /// In a candidate node: its record (a pointer).
 pub const NODE_RECORD: Field<u64> = Field::new(0);
 /// In a candidate's record: its actor (a pointer), the one f_8022ffc0 sets the lock-on link to.
@@ -119,6 +132,16 @@ pub const ATTENTION_RANGE_RECEIVER_REG: usize = 24;
 pub const ATTENTION_RANGE_CLIENT_REG: usize = 26;
 /// `player.attentionRange` / `player.attentionRangeOther`: float register holding effective radius (`s0`).
 pub const ATTENTION_RANGE_VREG: usize = 0;
+/// `player.attentionRange` (`f_807a9600 + 0xe90`): register holding candidate `NODE_RECORD` (`x21`).
+pub const ATTENTION_RANGE_RECORD_REG: usize = 21;
+/// `player.attentionRangeOther` (`f_807a9600 + 0x1e8c`): register holding candidate `NODE_RECORD` (`x23`).
+pub const ATTENTION_RANGE_OTHER_RECORD_REG: usize = 23;
+/// `player.attentionLockOnSwitch` (`f_80608d00 + 0x22c`): register holding attention component (`x19`).
+pub const ATTENTION_SWITCH_COMPONENT_REG: usize = 19;
+/// `player.attentionLockOnSwitch` (`f_80608d00 + 0x22c`): register holding list update mode (`w8`, `2` = ForcePriorityActor rebuild).
+pub const ATTENTION_SWITCH_MODE_REG: usize = 8;
+/// `player.attentionLockOnSwitch` (`f_80608d00 + 0x22c`): register holding pointer to forced actor id (`x22`).
+pub const ATTENTION_SWITCH_PRIORITY_PTR_REG: usize = 22;
 /// `player.attentionBroadRange` (`f_807a9600 + 0x1fe8`): register holding attention component (`x24`).
 pub const ATTENTION_BROAD_RANGE_COMPONENT_REG: usize = 24;
 /// `player.attentionBroadRange` (`f_807a9600 + 0x1fe8`): float register holding squared range (`s1`).

@@ -136,6 +136,7 @@ name = "setAttentionScoring"
 since = "0.1"
 permission = "state.write"
 contexts = ["mod"]
+features = ["player.setAttentionScoring.directLockSwitch"]
 doc = """Customizes how Link's attention system weights target angle versus distance when ranking candidates (both Navi's \
 `attention()` and `target()`). Every mod's together: the first running mod in load order wins. The weights stay active \
 until replaced, cleared with `clearAttentionScoring()`, the mod loses `state.write`, or the mod stops. At most 64 mods \

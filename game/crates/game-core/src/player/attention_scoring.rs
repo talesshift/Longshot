@@ -9,6 +9,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 use super::{PICK_TABLE, PickTable, actor, ptr_at};
 use crate::layout::player as layout;
+use crate::mem;
 
 /// The most mods that may set attention scoring weights at once.
 pub const ATTENTION_SCORING_MAX: usize = 64;
@@ -132,6 +133,12 @@ fn with_attention_scoring<R>(f: impl FnOnce(&AttentionScoringState) -> R) -> R {
 #[must_use]
 pub fn attention_scoring_available() -> bool {
     game_sites::placed("player.attentionScoreWeight")
+}
+
+/// Whether this build places `player.attentionLockOnSwitch` (native atomic `mode == 2` ForcePriorityActor switch).
+#[must_use]
+pub fn direct_lock_switch_available() -> bool {
+    game_sites::placed("player.attentionLockOnSwitch")
 }
 
 fn attention_scoring_valid(c: AttentionScoring) -> bool {
@@ -325,11 +332,14 @@ pub fn on_attention_score_weight(cx: &mut game_sites::SiteCx<'_, '_>) -> i32 {
 }
 
 /// Scales/caps the candidate detection radius `s0` in `f_807a9600` with boss-safe ceiling and `ReceiverOwnedMode`.
+/// While a mod widens the lock-on cone to `>= 179` degrees (active Dark Souls switching), `LockOn` candidates receive
+/// a radius floor of `c.max_distance` so short-range clients (e.g. 4m Scarecrows) remain selectable alongside wider ones.
 pub fn apply_attention_range(
     g: &mut guest::GuestCtx<'_>,
     cfg: Option<AttentionScoring>,
     receiver_is_link: bool,
     receiver_owned: bool,
+    is_lock_on: bool,
 ) {
     if !receiver_is_link {
         return;
@@ -356,7 +366,7 @@ pub fn apply_attention_range(
             ReceiverOwnedMode::Keep => return,
             ReceiverOwnedMode::ExpandRange => {
                 let eff_scale = c.range_scale.clamp(1.0, 1.5);
-                if (eff_scale - 1.0).abs() < 1e-4 {
+                if (eff_scale - 1.0).abs() < 1e-4 && !(is_lock_on && c.max_angle >= 179.0 && c.max_distance > 0.0) {
                     return;
                 }
                 let s = r * eff_scale;
@@ -376,14 +386,20 @@ pub fn apply_attention_range(
             }
         }
     };
+    if is_lock_on
+        && c.max_angle >= 179.0
+        && c.max_distance > 0.0
+        && (receiver_owned || !matches!(c.receiver_owned_mode, ReceiverOwnedMode::Keep))
+    {
+        scaled = scaled.max(c.max_distance);
+    }
     if scaled.is_finite() && scaled > 0.1 {
         scaled = scaled.max(0.1);
         g.set_vreg_f32(layout::ATTENTION_RANGE_VREG, scaled);
     }
 }
 
-/// Engine callback for `player.attentionRange` / `player.attentionRangeOther` (worker thread).
-pub fn on_attention_range(cx: &mut game_sites::SiteCx<'_, '_>) -> i32 {
+fn on_attention_range_with_record(cx: &mut game_sites::SiteCx<'_, '_>, record_reg: usize) -> i32 {
     let Some(cfg) = attention_scoring() else { return 0 };
     let receiver = cx.guest().x(layout::ATTENTION_RANGE_RECEIVER_REG);
     if actor() != Some(receiver) {
@@ -391,7 +407,147 @@ pub fn on_attention_range(cx: &mut game_sites::SiteCx<'_, '_>) -> i32 {
     }
     let client = cx.guest().x(layout::ATTENTION_RANGE_CLIENT_REG);
     let owned = client != 0 && layout::ATTENTION_CLIENT_RECEIVER_OWNED.read(client) == Some(1);
-    apply_attention_range(cx.guest(), Some(cfg), true, owned);
+    let record = cx.guest().x(record_reg);
+    let is_lock_on =
+        record != 0 && layout::NODE_RECORD_ATTENTION_TYPE.copy(record) == Some(layout::ATTENTION_TYPE_LOCK_ON);
+    apply_attention_range(cx.guest(), Some(cfg), true, owned, is_lock_on);
+    0
+}
+
+/// Engine callback for `player.attentionRange` (worker thread, record in `x21`).
+pub fn on_attention_range(cx: &mut game_sites::SiteCx<'_, '_>) -> i32 {
+    on_attention_range_with_record(cx, layout::ATTENTION_RANGE_RECORD_REG)
+}
+
+/// Engine callback for `player.attentionRangeOther` (worker thread, record in `x23`).
+pub fn on_attention_range_other(cx: &mut game_sites::SiteCx<'_, '_>) -> i32 {
+    on_attention_range_with_record(cx, layout::ATTENTION_RANGE_OTHER_RECORD_REG)
+}
+
+/// Returns the `(start, end)` index slice of `LockOn` (type 1) entries in the raw candidate array `[comp, +0x30]`.
+#[must_use]
+pub fn raw_lock_on_range(component: u64, read_i32: impl Fn(u64) -> Option<i32>) -> Option<(u32, u32)> {
+    if component == 0 {
+        return None;
+    }
+    let total = read_i32(component.checked_add(layout::ATTENTION_RAW_CANDIDATES.offset())?)?.clamp(0, 256) as u32;
+    if total == 0 {
+        return None;
+    }
+    let starts = component.checked_add(layout::ATTENTION_TYPE_STARTS_AT)?;
+    let start_i = read_i32(starts.checked_add(4 * layout::ATTENTION_TYPE_LOCK_ON as u64)?)?;
+    if start_i < 0 {
+        return None;
+    }
+    let start = start_i as u32;
+    if start >= total {
+        return None;
+    }
+    let mut end = total;
+    for slot in (layout::ATTENTION_TYPE_LOCK_ON as usize + 1)..layout::ATTENTION_TYPE_COUNT {
+        let next = read_i32(starts.checked_add(4 * slot as u64)?)?;
+        if next >= 0 {
+            end = (next as u32).min(total);
+            break;
+        }
+    }
+    (end > start).then_some((start, end))
+}
+
+/// Applies Dark Souls-style atomic target switching at `player.attentionLockOnSwitch` (`f_80608d00 + 0x22c`,
+/// under mutex `+0x98`): searches the FULL raw `LockOn` slice `[comp, +0x30]` for the highest-priority entry in
+/// `table`, and if found forces `mode = 2` (`ForcePriorityActor`) so `f_80609ac0` puts it at `ATTENTION_NODES[0]`.
+/// Leaves `w8` and `x22` untouched when the preferred target is already first in `mode` 1/3 or missing from the raw list.
+pub fn apply_attention_lock_on_switch(
+    g: &mut guest::GuestCtx<'_>,
+    table: &PickTable,
+    component: u64,
+    receiver_is_link: bool,
+) -> bool {
+    if !receiver_is_link || component == 0 {
+        return false;
+    }
+    let entries = table.entries();
+    if entries.is_empty() {
+        return false;
+    }
+    let Some((start, end)) = raw_lock_on_range(component, |addr| mem::copy::<i32>(addr, 0)) else {
+        return false;
+    };
+    let Some(raw_nodes) = layout::ATTENTION_RAW_NODES.copy(component).filter(|&p| p != 0 && p & 7 == 0) else {
+        return false;
+    };
+    let limit = end.min(start.saturating_add(128));
+    let mut best: Option<(usize, u64)> = None;
+    for i in start..limit {
+        let Some(nd) = mem::copy::<u64>(raw_nodes, u64::from(i) * 8).filter(|&p| p != 0 && p & 7 == 0) else {
+            continue;
+        };
+        let Some(rec) = layout::NODE_RECORD.copy(nd).filter(|&p| p != 0 && p & 7 == 0) else { continue };
+        let Some(act) = layout::CANDIDATE_ACTOR.copy(rec).filter(|&p| p != 0 && p & 7 == 0) else { continue };
+        let ahead = best.map_or(entries.len(), |(r, _)| r);
+        let Some(rank) = entries[..ahead].iter().position(|e| e.actor == act) else { continue };
+        if crate::layout::actors::SERIAL.copy(act) != Some(entries[rank].serial) {
+            continue;
+        }
+        best = Some((rank, act));
+        if rank == 0 {
+            break;
+        }
+    }
+    let Some((_, winner)) = best else {
+        return false;
+    };
+    let Some(winner_id) = layout::ACTOR_ID.copy(winner) else {
+        return false;
+    };
+    let current_first = {
+        let count = layout::ATTENTION_CANDIDATES.copy(component).unwrap_or(0);
+        if count > 0 {
+            layout::ATTENTION_NODES
+                .copy(component)
+                .filter(|&p| p != 0 && p & 7 == 0)
+                .and_then(|nodes| mem::copy::<u64>(nodes, 0))
+                .filter(|&p| p != 0 && p & 7 == 0)
+                .and_then(|nd| layout::NODE_RECORD.copy(nd))
+                .filter(|&p| p != 0 && p & 7 == 0)
+                .and_then(|rec| layout::CANDIDATE_ACTOR.copy(rec))
+        } else {
+            None
+        }
+    };
+    let mode = g.w(layout::ATTENTION_SWITCH_MODE_REG);
+    let force_addr = component.wrapping_add(layout::ATTENTION_FORCE_ACTOR_ID.offset());
+    if current_first != Some(winner) {
+        if !layout::ATTENTION_FORCE_ACTOR_ID.write(component, winner_id) {
+            return false;
+        }
+        g.set_x(layout::ATTENTION_SWITCH_PRIORITY_PTR_REG, force_addr);
+        g.set_x(layout::ATTENTION_SWITCH_MODE_REG, 2);
+        return true;
+    }
+    if mode == 0 || mode == 2 {
+        if !layout::ATTENTION_FORCE_ACTOR_ID.write(component, winner_id) {
+            return false;
+        }
+        g.set_x(layout::ATTENTION_SWITCH_PRIORITY_PTR_REG, force_addr);
+        return true;
+    }
+    false
+}
+
+/// Engine callback for `player.attentionLockOnSwitch` (worker thread, mutex `+0x98` held).
+pub fn on_attention_lock_on_switch(cx: &mut game_sites::SiteCx<'_, '_>) -> i32 {
+    let component = cx.guest().x(layout::ATTENTION_SWITCH_COMPONENT_REG);
+    if component == 0 || layout::ATTENTION_ACTOR.copy(component) != actor() {
+        return 0;
+    }
+    let Some(id) = game_sites::TableId::by_name(PICK_TABLE) else { return 0 };
+    game_sites::rules::with_live::<PickTable, _>(id, |t| {
+        if let Some(table) = t {
+            apply_attention_lock_on_switch(cx.guest(), table, component, true);
+        }
+    });
     0
 }
 
@@ -633,23 +789,23 @@ mod tests {
         // Boss-safe range ceiling: Bongo Bongo (40m) keeps 40m even with max_distance=22,
         // while 8m scales to 16m and 15m caps at 22m:
         g.set_vreg_f32(layout::ATTENTION_RANGE_VREG, 40.0);
-        apply_attention_range(&mut g, Some(cfg), true, true);
+        apply_attention_range(&mut g, Some(cfg), true, true, true);
         assert_eq!(g.vreg_f32(layout::ATTENTION_RANGE_VREG), 40.0);
 
         g.set_vreg_f32(layout::ATTENTION_RANGE_VREG, 8.0);
-        apply_attention_range(&mut g, Some(cfg), true, true);
+        apply_attention_range(&mut g, Some(cfg), true, true, true);
         assert_eq!(g.vreg_f32(layout::ATTENTION_RANGE_VREG), 16.0);
 
         g.set_vreg_f32(layout::ATTENTION_RANGE_VREG, 15.0);
-        apply_attention_range(&mut g, Some(cfg), true, false);
+        apply_attention_range(&mut g, Some(cfg), true, false, true);
         assert_eq!(g.vreg_f32(layout::ATTENTION_RANGE_VREG), 15.0, "Keep ignores receiver_owned=false");
-        apply_attention_range(&mut g, Some(cfg), true, true);
+        apply_attention_range(&mut g, Some(cfg), true, true, true);
         assert_eq!(g.vreg_f32(layout::ATTENTION_RANGE_VREG), 22.0); // min(15*2, 22)
 
         // ReceiverOwnedMode::ExpandRange expands up to 1.5x without changing cone:
         let expand_cfg = AttentionScoring { receiver_owned_mode: ReceiverOwnedMode::ExpandRange, ..cfg };
         g.set_vreg_f32(layout::ATTENTION_RANGE_VREG, 4.0);
-        apply_attention_range(&mut g, Some(expand_cfg), true, false);
+        apply_attention_range(&mut g, Some(expand_cfg), true, false, true);
         assert_eq!(g.vreg_f32(layout::ATTENTION_RANGE_VREG), 6.0);
         g.set_vreg_f32(layout::ATTENTION_CONE_DEG_VREG, 45.0);
         apply_attention_cone(&mut g, Some(expand_cfg), true, false);
@@ -704,5 +860,128 @@ mod tests {
             25.0,
             "expands to at least max(max_distance, 25.0)"
         );
+
+        // Short-range LockOn floor during 180-deg switching: 4m scarecrow expands to max_distance (22m),
+        // non-LockOn (Talk/Check) keeps scaled radius (8m), and Keep leaves receiver_owned=false untouched:
+        g.set_vreg_f32(layout::ATTENTION_RANGE_VREG, 4.0);
+        apply_attention_range(&mut g, Some(wide_cfg), true, true, true);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_RANGE_VREG), 22.0, "LockOn floor during 180-deg switching");
+        g.set_vreg_f32(layout::ATTENTION_RANGE_VREG, 4.0);
+        apply_attention_range(&mut g, Some(wide_cfg), true, true, false);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_RANGE_VREG), 8.0, "non-LockOn does not get floor");
+        let wide_expand = AttentionScoring { receiver_owned_mode: ReceiverOwnedMode::ExpandRange, ..wide_cfg };
+        g.set_vreg_f32(layout::ATTENTION_RANGE_VREG, 4.0);
+        apply_attention_range(&mut g, Some(wide_expand), true, false, true);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_RANGE_VREG), 22.0, "ExpandRange gets floor for LockOn");
+        g.set_vreg_f32(layout::ATTENTION_RANGE_VREG, 4.0);
+        apply_attention_range(&mut g, Some(wide_cfg), true, false, true);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_RANGE_VREG), 4.0, "Keep leaves actor-owned untouched");
+    }
+
+    #[test]
+    fn direct_lock_on_switch_uses_raw_lock_on_slice_and_avoids_churn() {
+        use super::super::{PREFER_MAX, PickEntry, PickSiteCounts};
+        use host_sys::fake;
+
+        const COMP: u64 = 0x80c0_0000;
+        const RAW_NODES: u64 = COMP + 0x1000;
+        const ACTIVE_NODES: u64 = COMP + 0x1800;
+        const ACT_A: u64 = COMP + 0x2000;
+        const ACT_B: u64 = COMP + 0x2400;
+        const ACT_MISSING: u64 = COMP + 0x2800;
+        static COUNTS: PickSiteCounts = PickSiteCounts::new_for_test();
+
+        fake::reset();
+        fake::map(COMP, 0x4000);
+
+        let _ = crate::layout::actors::SERIAL.write(ACT_A, 11);
+        let _ = crate::layout::actors::SERIAL.write(ACT_B, 22);
+        let _ = crate::layout::actors::SERIAL.write(ACT_MISSING, 33);
+        let _ = layout::ACTOR_ID.write(ACT_A, 1001);
+        let _ = layout::ACTOR_ID.write(ACT_B, 2002);
+        let _ = layout::ACTOR_ID.write(ACT_MISSING, 3003);
+
+        // Build raw nodes: slot 0 = Talk (ignored), slots 1..3 = LockOn (A, B), slot 3 = AutoAim (ignored).
+        for (i, &act) in [ACT_MISSING, ACT_A, ACT_B, ACT_MISSING].iter().enumerate() {
+            let nd = RAW_NODES + 0x100 + 8 * i as u64;
+            let rec = RAW_NODES + 0x400 + 0x20 * i as u64;
+            fake::write_u64(RAW_NODES + 8 * i as u64, nd);
+            fake::write_u64(nd + layout::NODE_RECORD.offset(), rec);
+            fake::write_u64(rec + layout::CANDIDATE_ACTOR.offset(), act);
+        }
+        fake::write_u32(COMP + layout::ATTENTION_RAW_CANDIDATES.offset(), 4);
+        fake::write_u64(COMP + layout::ATTENTION_RAW_NODES.offset(), RAW_NODES);
+        // 11 type start slots: type 0 starts at 0, type 1 (LockOn) starts at 1, type 2 = -1, type 3 starts at 3.
+        for slot in 0..layout::ATTENTION_TYPE_COUNT {
+            let val: i32 = match slot {
+                0 => 0,
+                1 => 1,
+                3 => 3,
+                _ => -1,
+            };
+            fake::write_u32(COMP + layout::ATTENTION_TYPE_STARTS_AT + 4 * slot as u64, val as u32);
+        }
+        assert_eq!(raw_lock_on_range(COMP, |a| mem::copy::<i32>(a, 0)), Some((1, 3)));
+
+        // Active ATTENTION_NODES is TRUNCATED to contain only ACT_A at index 0.
+        let active_nd = ACTIVE_NODES + 0x100;
+        let active_rec = ACTIVE_NODES + 0x200;
+        fake::write_u64(ACTIVE_NODES, active_nd);
+        fake::write_u64(active_nd + layout::NODE_RECORD.offset(), active_rec);
+        fake::write_u64(active_rec + layout::CANDIDATE_ACTOR.offset(), ACT_A);
+        fake::write_u64(COMP + layout::ATTENTION_NODES.offset(), ACTIVE_NODES);
+        fake::write_u32(COMP + layout::ATTENTION_CANDIDATES.offset(), 1);
+
+        let make_table = |target: u64, serial: u32| {
+            let mut e = [PickEntry::default(); PREFER_MAX];
+            e[0] = PickEntry { actor: target, serial, pad: 0 };
+            PickTable::new_for_test(1, e, &COUNTS)
+        };
+
+        let mut raw = guest::Ctx::zeroed();
+        let mut g = guest::GuestCtx::new(&mut raw);
+        let force_addr = COMP + layout::ATTENTION_FORCE_ACTOR_ID.offset();
+
+        // 1) Switch A -> B: B is missing from truncated ACTIVE_NODES, present in raw LockOn slice -> mode = 2!
+        g.set_x(layout::ATTENTION_SWITCH_MODE_REG, 3);
+        g.set_x(layout::ATTENTION_SWITCH_PRIORITY_PTR_REG, 0);
+        assert!(apply_attention_lock_on_switch(&mut g, &make_table(ACT_B, 22), COMP, true));
+        assert_eq!(g.w(layout::ATTENTION_SWITCH_MODE_REG), 2);
+        assert_eq!(g.x(layout::ATTENTION_SWITCH_PRIORITY_PTR_REG), force_addr);
+        assert_eq!(layout::ATTENTION_FORCE_ACTOR_ID.read(COMP), Some(2002));
+
+        // 2) Already first in mode 1 / mode 3 -> pure no-op (zero churn):
+        for mode in [1u64, 3u64] {
+            g.set_x(layout::ATTENTION_SWITCH_MODE_REG, mode);
+            g.set_x(layout::ATTENTION_SWITCH_PRIORITY_PTR_REG, 0);
+            assert!(!apply_attention_lock_on_switch(&mut g, &make_table(ACT_A, 11), COMP, true));
+            assert_eq!(g.w(layout::ATTENTION_SWITCH_MODE_REG), mode as u32);
+            assert_eq!(g.x(layout::ATTENTION_SWITCH_PRIORITY_PTR_REG), 0);
+        }
+
+        // 2b) Already first in mode 0 / mode 2 -> writes priority id so native rebuild keeps it first:
+        for mode in [0u64, 2u64] {
+            g.set_x(layout::ATTENTION_SWITCH_MODE_REG, mode);
+            g.set_x(layout::ATTENTION_SWITCH_PRIORITY_PTR_REG, 0);
+            assert!(apply_attention_lock_on_switch(&mut g, &make_table(ACT_A, 11), COMP, true));
+            assert_eq!(g.w(layout::ATTENTION_SWITCH_MODE_REG), mode as u32);
+            assert_eq!(g.x(layout::ATTENTION_SWITCH_PRIORITY_PTR_REG), force_addr);
+            assert_eq!(layout::ATTENTION_FORCE_ACTOR_ID.read(COMP), Some(1001));
+        }
+
+        // 3) Missing from raw LockOn slice (or wrong serial) -> leaves w8 and x22 untouched (never drops lock-on):
+        g.set_x(layout::ATTENTION_SWITCH_MODE_REG, 3);
+        g.set_x(layout::ATTENTION_SWITCH_PRIORITY_PTR_REG, 0);
+        assert!(!apply_attention_lock_on_switch(&mut g, &make_table(ACT_MISSING, 33), COMP, true));
+        assert_eq!(g.w(layout::ATTENTION_SWITCH_MODE_REG), 3);
+        assert_eq!(g.x(layout::ATTENTION_SWITCH_PRIORITY_PTR_REG), 0);
+        assert!(!apply_attention_lock_on_switch(&mut g, &make_table(ACT_B, 999), COMP, true));
+        assert_eq!(g.w(layout::ATTENTION_SWITCH_MODE_REG), 3);
+        assert_eq!(g.x(layout::ATTENTION_SWITCH_PRIORITY_PTR_REG), 0);
+
+        // 4) Non-Link receiver -> untouched:
+        assert!(!apply_attention_lock_on_switch(&mut g, &make_table(ACT_B, 22), COMP, false));
+        assert_eq!(g.w(layout::ATTENTION_SWITCH_MODE_REG), 3);
+        assert_eq!(g.x(layout::ATTENTION_SWITCH_PRIORITY_PTR_REG), 0);
     }
 }

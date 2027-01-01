@@ -326,6 +326,7 @@ fn sites_of(name: &str) -> &'static [&'static str] {
             "player.attentionScreen",
             "player.attentionScreenOther",
         ],
+        "player.setAttentionScoring.directLockSwitch" => &["player.attentionLockOnSwitch"],
         "player.roll" => &[
             "player.rollButton",
             "player.rollPrompt",
@@ -519,6 +520,7 @@ fn named_with(name: &str, kind: FeatureKind, audio_groups: bool, drawn: Drawn, p
         "player.setAttentionScoring" | "player.clearAttentionScoring" => {
             game_core::player::attention_scoring_available()
         }
+        "player.setAttentionScoring.directLockSwitch" => game_core::player::direct_lock_switch_available(),
         "player.resetAirPeak" => player_has(game_core::player::field::PRESENT | game_core::player::field::AIR_PEAK),
         "player.set" => {
             use game_core::player::field as p;

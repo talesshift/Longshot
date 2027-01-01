@@ -649,6 +649,11 @@ impl PickSiteCounts {
     const fn new() -> Self {
         Self { reached: AtomicU32::new(0), found: AtomicU32::new(0), changed: AtomicU32::new(0) }
     }
+
+    #[cfg(test)]
+    const fn new_for_test() -> Self {
+        Self::new()
+    }
 }
 
 /// The table "player.lockOnPick" publishes: the mods' preferred targets in order (the first that is a candidate
@@ -667,6 +672,11 @@ impl PickTable {
     #[must_use]
     pub fn entries(&self) -> &[PickEntry] {
         &self.e[..(self.n as usize).min(PREFER_MAX)]
+    }
+
+    #[cfg(test)]
+    fn new_for_test(n: u32, e: [PickEntry; PREFER_MAX], counts: &'static PickSiteCounts) -> Self {
+        Self { n, pad: 0, e, counts }
     }
 }
 

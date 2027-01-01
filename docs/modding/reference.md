@@ -12077,6 +12077,7 @@ A field's feature is the path of the function returning its record (or a list of
 | `player.setAge` | function |
 | `player.setAge.whileHere` | option |
 | `player.setAttentionScoring` | function |
+| `player.setAttentionScoring.directLockSwitch` | option |
 | `player.setFullMagicHighlight` | function |
 | `player.setPosition` | function |
 | `player.setRollRate` | function |

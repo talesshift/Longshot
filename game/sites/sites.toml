@@ -3795,7 +3795,7 @@ doc = "AttentionSystem's candidate range check has computed effective distance r
 at = "before"
 shape = "data"
 thread = "worker"
-args = ["x24:ptr:receiver", "x26:ptr:client", "s0:f32:range"]
+args = ["x24:ptr:receiver", "x26:ptr:client", "x21:ptr:record", "s0:f32:range"]
 signature_offset = 0xe80
 signature = "1e212800 1e280901 1e290800 bd412be9 1e200800 1f090521 1e212000 54003044"
 builds.e0f3ccfa = { fn = "f_807a9600", offset = 0xe90 }
@@ -3803,11 +3803,11 @@ builds.e0f3ccfa = { fn = "f_807a9600", offset = 0xe90 }
 [[site]]
 name = "player.attentionRangeOther"
 engine = "hos_site_player_attention_range_other"
-doc = "AttentionSystem's candidate range check (other copy) has computed effective distance radius s0 before squaring it (x24 receiver actor, x26 attention client): mods' scoring scales or caps s0"
+doc = "AttentionSystem's candidate range check (other copy) has computed effective distance radius s0 before squaring it (x24 receiver actor, x26 attention client, x23 candidate record): mods' scoring scales or caps s0"
 at = "before"
 shape = "data"
 thread = "worker"
-args = ["x24:ptr:receiver", "x26:ptr:client", "s0:f32:range"]
+args = ["x24:ptr:receiver", "x26:ptr:client", "x23:ptr:record", "s0:f32:range"]
 signature_offset = 0x1e7c
 signature = "1e212800 1e280901 1e290800 bd4143e9 1e200800 1f090521 1e212000 54003544"
 builds.e0f3ccfa = { fn = "f_807a9600", offset = 0x1e8c }
@@ -3871,6 +3871,18 @@ args = ["x24:ptr:receiver", "s1:f32:margin"]
 signature_offset = 0x2410
 signature = "9134629b bd400127 bd400146 bd406341 4c402b62 4f871065 4f801045 4f861085"
 builds.e0f3ccfa = { fn = "f_807a9600", offset = 0x2420 }
+
+[[site]]
+name = "player.attentionLockOnSwitch"
+engine = "hos_site_player_attention_lock_on_switch"
+doc = "AttentionComponent::UpdateLockOnList has acquired mutex (+0x98) and loaded mode w8 ([x19, #0xc8]) and priorityId pointer x22: mods' preferred target triggers native mode==2 ForcePriorityActor rebuild from the raw LockOn slice"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:component", "w8:u32:mode", "x22:ptr:priorityId"]
+signature_offset = 0x210
+signature = "79437a68 9106e269 91026260 721b011f 9a8903f6 94000000/fc000000 b940ca68 7100051f"
+builds.e0f3ccfa = { fn = "f_80608d00", offset = 0x22c }
 
 # Link's roll asked by a mod (player.roll; game_core::roll; docs/dev/reference/actors.md#links-roll). f_8081c350 is the
 # game's one question "does he roll now?" (x0 the actor, w1 locked on, w2 the button taken as pressed, w3 the prompt and

@@ -385,6 +385,7 @@ player.attentionCone	core
 player.attentionConeOther	core
 player.attentionScreen	core
 player.attentionScreenOther	core
+player.attentionLockOnSwitch	core
 player.rollButton	core
 player.rollPrompt	core
 player.rollStart	core
