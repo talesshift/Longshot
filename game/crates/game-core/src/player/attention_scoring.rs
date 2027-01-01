@@ -460,6 +460,39 @@ pub fn on_attention_cone(cx: &mut game_sites::SiteCx<'_, '_>) -> i32 {
     0
 }
 
+/// Expands `InScreenCondition`'s frustum margin radius `s1` (metres) only while a mod widens the
+/// lock-on cone to `>= 179` degrees (active Dark Souls target switching), leaving initial lock-on
+/// and vanilla gameplay completely unchanged.
+pub fn apply_attention_screen_margin(
+    g: &mut guest::GuestCtx<'_>,
+    cfg: Option<AttentionScoring>,
+    receiver_is_link: bool,
+) {
+    if !receiver_is_link {
+        return;
+    }
+    let Some(c) = cfg else { return };
+    if c.max_angle < 179.0 {
+        return;
+    }
+    let cur = g.vreg_f32(layout::ATTENTION_SCREEN_MARGIN_VREG);
+    let next = if cur.is_finite() { cur.max(c.max_distance.max(25.0)) } else { c.max_distance.max(25.0) };
+    if next.is_finite() && next > cur {
+        g.set_vreg_f32(layout::ATTENTION_SCREEN_MARGIN_VREG, next);
+    }
+}
+
+/// Engine callback for `player.attentionScreen` / `player.attentionScreenOther` (worker thread).
+pub fn on_attention_screen(cx: &mut game_sites::SiteCx<'_, '_>) -> i32 {
+    let Some(cfg) = attention_scoring() else { return 0 };
+    let receiver = cx.guest().x(layout::ATTENTION_SCREEN_RECEIVER_REG);
+    if actor() != Some(receiver) {
+        return 0;
+    }
+    apply_attention_screen_margin(cx.guest(), Some(cfg), true);
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,5 +690,19 @@ mod tests {
         assert_eq!(g.vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG), 10_000.0);
         assert!(apply_preferred_score_boost(&mut g, Some(2), true));
         assert_eq!(g.vreg_f32(layout::ATTENTION_SCORE_BONUS_VREG), 9_800.0);
+
+        // InScreenCondition margin expands ONLY when max_angle >= 179 deg (active lock-on switching):
+        g.set_vreg_f32(layout::ATTENTION_SCREEN_MARGIN_VREG, 1.0);
+        apply_attention_screen_margin(&mut g, Some(cfg), true); // max_angle = 65.0
+        assert_eq!(g.vreg_f32(layout::ATTENTION_SCREEN_MARGIN_VREG), 1.0, "untouched during normal cone");
+        let wide_cfg = AttentionScoring { max_angle: 180.0, max_distance: 22.0, ..cfg };
+        apply_attention_screen_margin(&mut g, Some(wide_cfg), false);
+        assert_eq!(g.vreg_f32(layout::ATTENTION_SCREEN_MARGIN_VREG), 1.0, "untouched for non-Link receiver");
+        apply_attention_screen_margin(&mut g, Some(wide_cfg), true);
+        assert_eq!(
+            g.vreg_f32(layout::ATTENTION_SCREEN_MARGIN_VREG),
+            25.0,
+            "expands to at least max(max_distance, 25.0)"
+        );
     }
 }

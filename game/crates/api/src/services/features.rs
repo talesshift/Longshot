@@ -323,6 +323,8 @@ fn sites_of(name: &str) -> &'static [&'static str] {
             "player.attentionBroadRange",
             "player.attentionCone",
             "player.attentionConeOther",
+            "player.attentionScreen",
+            "player.attentionScreenOther",
         ],
         "player.roll" => &[
             "player.rollButton",
@@ -913,6 +915,8 @@ mod tests {
                 "player.attentionBroadRange",
                 "player.attentionCone",
                 "player.attentionConeOther",
+                "player.attentionScreen",
+                "player.attentionScreenOther",
             ]
         );
         assert_eq!(
@@ -924,6 +928,8 @@ mod tests {
                 "player.attentionBroadRange",
                 "player.attentionCone",
                 "player.attentionConeOther",
+                "player.attentionScreen",
+                "player.attentionScreenOther",
             ]
         );
         // (his roll: the game's question's three sites, its start, its pace and its turn; its rate, as any animation's)

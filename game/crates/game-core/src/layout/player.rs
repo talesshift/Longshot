@@ -129,6 +129,10 @@ pub const ATTENTION_CONE_RECEIVER_REG: usize = 24;
 pub const ATTENTION_CONE_CLIENT_REG: usize = 26;
 /// `player.attentionCone` / `player.attentionConeOther`: float register holding cone half-angle in degrees (`s10`).
 pub const ATTENTION_CONE_DEG_VREG: usize = 10;
+/// `player.attentionScreen` / `player.attentionScreenOther`: register holding receiver actor (`x24`).
+pub const ATTENTION_SCREEN_RECEIVER_REG: usize = 24;
+/// `player.attentionScreen` / `player.attentionScreenOther`: float register holding frustum margin radius (`s1`).
+pub const ATTENTION_SCREEN_MARGIN_VREG: usize = 1;
 /// In his attention component: the seconds lock-on stays invalid. While it is above about 1e-7, f_82de63f0 (its
 /// class's slot 0x88) does not put the component among the attention system's active receivers. The BT action sets
 /// it, and [`ATTENTION_INVALID_SET`], to its seconds, and [`ATTENTION_INVALID_END`] to -1.

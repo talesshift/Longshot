@@ -210,6 +210,8 @@ fn features() -> Vec<EngineCallback> {
         rust("player.attentionBroadRange", crate::player::on_attention_broad_range),
         rust("player.attentionCone", crate::player::on_attention_cone),
         rust("player.attentionConeOther", crate::player::on_attention_cone),
+        rust("player.attentionScreen", crate::player::on_attention_screen),
+        rust("player.attentionScreenOther", crate::player::on_attention_screen),
         rust("player.pose", debug::on_player_pose),
         rust("player.flightRotation", debug::on_player_flight_rotation),
         rust("camera.view", debug::on_camera_view),

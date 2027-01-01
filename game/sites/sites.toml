@@ -3848,6 +3848,30 @@ signature_offset = 0x2700
 signature = "1e212000 1e20cc2a 1e2d2921 1e204100 94000000/fc000000 1e2e8941 b940fff1 a94ec3e1"
 builds.e0f3ccfa = { fn = "f_807a9600", offset = 0x2708 }
 
+[[site]]
+name = "player.attentionScreen"
+engine = "hos_site_player_attention_screen"
+doc = "AttentionSystem's InScreenCondition has loaded frustum margin radius s1 from [x26, #96] (x24 receiver actor): mods' scoring expands s1 when widening the lock-on cone to 180 deg"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x24:ptr:receiver", "s1:f32:margin"]
+signature_offset = 0x1384
+signature = "913462db bd400127 bd400146 bd406341 4c402b62 4f871065 4f801045 4f861085"
+builds.e0f3ccfa = { fn = "f_807a9600", offset = 0x1394 }
+
+[[site]]
+name = "player.attentionScreenOther"
+engine = "hos_site_player_attention_screen_other"
+doc = "AttentionSystem's InScreenCondition (other copy) has loaded frustum margin radius s1 from [x26, #96] (x24 receiver actor): mods' scoring expands s1 when widening the lock-on cone to 180 deg"
+at = "before"
+shape = "data"
+thread = "worker"
+args = ["x24:ptr:receiver", "s1:f32:margin"]
+signature_offset = 0x2410
+signature = "9134629b bd400127 bd400146 bd406341 4c402b62 4f871065 4f801045 4f861085"
+builds.e0f3ccfa = { fn = "f_807a9600", offset = 0x2420 }
+
 # Link's roll asked by a mod (player.roll; game_core::roll; docs/dev/reference/actors.md#links-roll). f_8081c350 is the
 # game's one question "does he roll now?" (x0 the actor, w1 locked on, w2 the button taken as pressed, w3 the prompt and
 # his hands left out), asked by each of his actions before a roll: with a request waiting, the parts that are the

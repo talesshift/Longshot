@@ -383,6 +383,8 @@ player.attentionRangeOther	core
 player.attentionBroadRange	core
 player.attentionCone	core
 player.attentionConeOther	core
+player.attentionScreen	core
+player.attentionScreenOther	core
 player.rollButton	core
 player.rollPrompt	core
 player.rollStart	core
